@@ -25,6 +25,8 @@ local additions:
    (module parameter ir_led, default on)
  - HFLIP/VFLIP controls (0x0101 bits 0/1), default no flip, which is
    upright on this laptop
+ - analogue gain decoded (0x0205 = coarse 2^n in bits 6:4, fine 1+n/16 in
+   bits 3:0); the control is linear in 1/16 steps, 16..1984
 Carried for testing on the Acer Aspire 14 AI (x1p42100) IR camera.]
 ---
  .../bindings/media/i2c/himax,hm1092.yaml      | 110 +++
@@ -196,7 +198,7 @@ new file mode 100644
 index 0000000..37d2809
 --- /dev/null
 +++ b/drivers/media/i2c/hm1092.c
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,941 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Himax HM1092 monochrome near-infrared image sensor driver.
@@ -209,6 +211,7 @@ index 0000000..37d2809
 +#include <linux/gpio/consumer.h>
 +#include <linux/i2c.h>
 +#include <linux/leds.h>
++#include <linux/log2.h>
 +#include <linux/module.h>
 +#include <linux/pm_runtime.h>
 +#include <linux/regulator/consumer.h>
@@ -236,9 +239,17 @@ index 0000000..37d2809
 +#define HM1092_EXPOSURE_MIN		2
 +#define HM1092_EXPOSURE_MAX_MARGIN	4
 +#define HM1092_EXPOSURE_DEF		190
-+#define HM1092_ANALOG_GAIN_MIN		0
-+#define HM1092_ANALOG_GAIN_MAX		0xf0
-+#define HM1092_ANALOG_GAIN_DEF		0x20
++/*
++ * Analogue gain register 0x0205: bits 6:4 coarse (x2 per step, 0..6),
++ * bits 3:0 fine (x(1 + n/16)); gain = 2^coarse * (1 + fine/16), bit 7
++ * unused. Measured on the sensor: fine 0..15 nearly doubles the signal,
++ * each coarse step doubles it, coarse 7 equals coarse 6. The control is
++ * linear in 1/16 steps (16 = 1x) and converted below.
++ */
++#define HM1092_ANALOG_GAIN_MIN		16		/* 1x */
++#define HM1092_ANALOG_GAIN_MAX		(31 << 6)	/* 2^6 * 31/16 ~ 124x */
++#define HM1092_ANALOG_GAIN_DEF		64		/* 4x, register 0x20 */
++#define HM1092_ANALOG_GAIN_COARSE_MAX	6
 +
 +/*
 + * Grouped parameter hold: exposure and gain only take effect on the
@@ -544,6 +555,17 @@ index 0000000..37d2809
 +			 on ? "on" : "off", ret);
 +}
 +
++static u8 hm1092_gain_to_reg(u32 gain)
++{
++	u32 coarse, fine;
++
++	gain = clamp_t(u32, gain, HM1092_ANALOG_GAIN_MIN, HM1092_ANALOG_GAIN_MAX);
++	coarse = min_t(u32, ilog2(gain >> 4), HM1092_ANALOG_GAIN_COARSE_MAX);
++	fine = min((gain >> coarse) - 16, 15U);
++
++	return coarse << 4 | fine;
++}
++
 +static int hm1092_set_ctrl(struct v4l2_ctrl *ctrl)
 +{
 +	struct hm1092 *hm1092 = container_of(ctrl->handler, struct hm1092,
@@ -569,7 +591,7 @@ index 0000000..37d2809
 +	case V4L2_CID_ANALOGUE_GAIN:
 +		ret = cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 1, NULL);
 +		cci_write(hm1092->regmap, HM1092_REG_ANALOG_GAIN,
-+			  ctrl->val, &ret);
++			  hm1092_gain_to_reg(ctrl->val), &ret);
 +		cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 0, &ret);
 +		break;
 +	case V4L2_CID_TEST_PATTERN:
