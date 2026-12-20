@@ -48,14 +48,14 @@ real restore (same `boot_id`, camera on the screen):
   instead of the usual one. It is harmless so far, and unexplained.
 - Rebooting from a restored session can hang in shutdown.
 
-## At EL2 (the el2 boot entry)
+## At EL2
 
-Verified 2026-12-07 on the `el2` specialisation (gen 175, ADSP attach-only,
-CDSP disabled): two real cycles in one session (power-off, cold boot through
-slbounce, restore with the same `boot_id`), then s2idle in the restored
-session, woken by the power button. Afterwards: NVMe/ext4 without errors,
-KVM, display, Wi-Fi, Bluetooth controller, sound card and microphone,
-battery, video decode bit-exact. The NPU is off at EL2 anyway.
+See `docs/el2.md` for the EL1/EL2 choice. Verified 2026-12-07 at EL2 (ADSP
+attach-only, CDSP disabled): plain hibernate (three real cycles, two in one
+session), suspend-then-hibernate (four cycles: s2idle, timed wake on the EL2
+virtual timer, image, power-off, restore), s2idle in a restored session. After a
+restore: NVMe/ext4 without errors, KVM, display, Wi-Fi, Bluetooth controller,
+speakers and microphone, battery, video decode bit-exact.
 
 At EL2 Linux owns hardware that Gunyah owns at EL1, so it needs more:
 
@@ -65,10 +65,13 @@ At EL2 Linux owns hardware that Gunyah owns at EL1, so it needs more:
 | A broken restore came back on every power cycle: the boot kernel's signature reset stayed in the NVMe cache | 2671 writes it with FUA (useful at EL1 too) |
 | The APSS watchdog (`qcom_wdt`, 32 s maximum) is restarted at thaw and bit while the image was written and read back | `hibernate-pre` stops systemd's runtime watchdog, `hibernate-post` re-arms it |
 | Video firmware reload after a restore: -EEXIST on the old IOMMU mapping (no TZ at EL2) | 2672 |
-| The ADSP comes back `attached`, not `running` | `hibernate-post` accepts both |
+| Both entries of a generation share the kernel, so an EL2 image could be restored by the EL1 entry or the other way round | 2673 records the exception level in the image and refuses a mismatch; that boot starts fresh |
+| Suspend-then-hibernate reported unsupported (`CanSuspendThenHibernate` = `na`): no alarm RTC, the EL1 timers belong to KVM | `rtc-cntp` uses the EL2 virtual timer at EL2 |
+| The ADSP comes back `attached`, not `running`; `hibernate-post` waited 20 s for the disabled CDSP | `hibernate-post` accepts `attached` and waits only for the DSPs that existed before |
 
-The resume has to go through an EL2 entry of the **same** generation (the
-image's kernel). The arm64 code refuses an image from another kernel build.
+The resume has to go through the entry that wrote the image: same generation (the arm64 code
+refuses another kernel build) and same exception level (2673). With `aspire.el2.default` the
+main entry of the newest generation is the default, so a normal power-on does that.
 
 ## Why it needs extra parts
 
@@ -94,6 +97,7 @@ at probe, or skipped because the value "did not change".
 | GENI UART (Bluetooth) setup lost | 2634 |
 | DSPs: SMEM/SMP2P are rebuilt by the firmware, so a DSP's "ready" never arrives | pre-hook unbinds smp2p-adsp/cdsp (the remoteprocs go with them), post-hook binds them again; the remoteprocs re-probe and boot |
 | LPASS registers need the ADSP's clocks: stopping the ADSP with audio loaded resets the SoC | pre-hook unloads the whole audio stack first, post-hook reloads it |
+| PipeWire after the card comes back: WirePlumber saves "off" as the card's profile (no sinks, also after reboots), or PipeWire stops answering ("Protocol error"); seen with suspend-then-hibernate, where user sessions keep running | `hibernate-post` drops a saved "off" profile and restarts each logged-in user's PipeWire, pipewire-pulse and WirePlumber |
 | Audio stack not reloadable: IRQ domain leak, stale IRQ mapping, runtime PM left on, speaker reset line not rebindable, 5 s unmap timeouts | 2643, 2644, 2646, 2651, 2648 |
 | Video codec firmware gone ("failed to resume") | 2650 reloads it on the next open |
 | Wi-Fi/BT firmware gone | pre-hook unloads ath12k/hci_uart, post-hook reloads |

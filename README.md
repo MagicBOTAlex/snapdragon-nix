@@ -66,10 +66,11 @@ All of this was tested on the unit above.
 | GPU: Mesa/Adreno, Vulkan, OpenCL | works |
 | Video decode/encode (Iris) | works; H.264/HEVC encode at 720p and 1080p through the patched `ffmpeg` that `nixos/iris.nix` installs |
 | NPU / CDSP (FastRPC) at EL1 | works |
+| Boot at EL2 with KVM (slbounce) | works, opt-in, EL1 or EL2 as the default (`aspire.el2`), see `docs/el2.md`; no NPU at EL2 |
 | Suspend (s2idle) | works; reaches CX collapse and DDR low power (DRIPS), see `lab/notes/drips-residency.md` |
 | Power off | works since 73f6041 (before that it rebooted, see `docs/troubleshooting.md`) |
-| Timed wake from s2idle (`rtcwake`, alarm timers) | works: `rtc-cntp` (rtc1) puts the alarm on the CPU's physical timer |
-| Suspend-then-hibernate | works (`snapdragon.hibernate.enable`), see `docs/hibernate.md` |
+| Timed wake from s2idle (`rtcwake`, alarm timers) | works: `rtc-cntp` (rtc1) puts the alarm on a CPU timer (CNTP at EL1, CNTHV at EL2) |
+| Suspend-then-hibernate | works at EL1 and EL2 (`snapdragon.hibernate.enable`), see `docs/hibernate.md` |
 | Scheduled power-on from poweroff/hibernate | works with a lab module (ADSP time-and-alarm timers), not in this repo yet |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
@@ -173,7 +174,7 @@ patches/            kernel and device-tree patches
 dts/                board device-tree overlays (and one appended fragment)
 pkgs/               out-of-tree drivers, helpers and patched programs
 camera/             libcamera tuning data
-docs/               features, patches, hibernation
+docs/               features, patches, hibernation, EL1/EL2
 lab/                bring-up workshop: test notes, measurement tools,
                     ESP32 sketches for the test bench (lab/README.md)
 ```
@@ -300,6 +301,7 @@ provides and the NPU user-space pieces are skipped.
 - `docs/features.md` — what each subsystem does and how it was verified
 - `docs/patches.md` — the kernel, device-tree and userspace patches, and the patch groups
 - `docs/hibernate.md` — hibernation: what works, every fix, how to check a cycle
+- `docs/el2.md` — booting at EL1 (Gunyah) or EL2 (KVM): choosing, what differs, how it works
 - `docs/troubleshooting.md` — hard-to-find problems by symptom (poweroff reboots, wake alarm,
   silent resets) and how each was found
 - `lab/notes/` — dated test and debugging notes

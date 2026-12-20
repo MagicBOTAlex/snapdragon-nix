@@ -130,7 +130,8 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - RTC: the clock works. `rtc-pm8xxx` has no alarm: the DT says `qcom,no-alarm`, and without it
   the SPMI arbiter refuses the alarm interrupt (-EPERM). The alarm belongs to the ADSP.
   - Timed wake from s2idle: `rtc-cntp` (`pkgs/rtc-cntp`, loaded at boot) registers rtc1 with an
-    alarm on the CPU's EL1 physical timer (CNTP), which wakes s2idle. `rtcwake -d rtc1 -m freeze`,
+    alarm on the CPU's EL1 physical timer (CNTP), which wakes s2idle. At EL2 it uses the EL2
+    virtual timer (CNTHV) instead (`docs/el2.md`). `rtcwake -d rtc1 -m freeze`,
     alarmtimer and systemd's suspend-then-hibernate use it. Without it, logind reports
     suspend-then-hibernate as unsupported (no `CLOCK_BOOTTIME_ALARM`).
   - Power-on from poweroff/hibernate at a set time: the ADSP's ACPI time-and-alarm timers over
