@@ -102,8 +102,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 ## Suspend
 
 - s2idle is the default (`mem_sleep_default=s2idle`).
-- The lid switch is demoted from wake source (it chatters); wake is expected
-  from the network.
+- The lid switch is demoted from wake source (it chatters). Wake sources: the power
+  button, the network (WoWLAN), and a timed alarm on rtc1 (`rtc-cntp`), which also drives
+  suspend-then-hibernate.
 - Deep states are reached in s2idle: in a 94 s suspend, CX collapse 68 %, DDR low power
   73 %, cluster CL5 and the system power domain counted (`lab/notes/drips-residency.md`).
   USB devices that keep signalling (e.g. a busy USB-A gadget) end the suspend early.

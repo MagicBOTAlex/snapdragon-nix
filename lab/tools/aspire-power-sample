@@ -5,7 +5,7 @@
 # Requires the charger OFF (on AC at 100% the value is 0) — see plan.md §4.5.
 set -euo pipefail
 DUR=${1:-300}; INT=${2:-1}
-ssh -o ConnectTimeout=8 botmain@192.168.50.84 "
+ssh -o ConnectTimeout=8 ${LAPTOP:-botsnap@192.168.50.218} "
   n=0; sum=0
   while [ \$n -lt $DUR ]; do
     v=\$(cat /sys/class/power_supply/qcom-battmgr-bat/power_now 2>/dev/null || echo 0)

@@ -24,7 +24,8 @@ card (`nmcli dev wifi hotspot`, profile deleted afterwards).
 
 Until the next reboot after a resume: no audio, no battery readings, no NPU (DSPs dead, restart
 after a restore times out). Starting a hibernate takes ~25 s before the image is written (mostly
-the audio unbind waiting for the dead ADSP). Power-off at the end is a reset, so the laptop comes
+the audio unbind waiting for the dead ADSP). Power-off at the end is a reset (fixed 2026-12-06: it was
+`vreg_l3j_0p8` going off at shutdown, 73f6041; now it stays off), so the laptop comes
 straight back and resumes.
 
 ### How a cycle is tested
@@ -66,7 +67,8 @@ may have cold-booted (lost image). Check `boot_id` before/after; `cycle.sh`/`t.s
    written, untested.
 2. SCMI: one "timed out in resp ... failed to register for limits change notifier for domain 1"
    per cycle while CPUs come back online. cpufreq keeps working; not looked at further.
-3. Power-off at the end of hibernate is a reset (PSCI SYSTEM_OFF): the laptop boots and resumes
+3. Power-off at the end of hibernate is a reset (PSCI SYSTEM_OFF; fixed 2026-12-06, see
+   docs/troubleshooting.md): the laptop boots and resumes
    right away. EFI one-shot variables don't survive it.
 
 ## Tooling that worked

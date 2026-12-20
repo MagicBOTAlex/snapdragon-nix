@@ -19,7 +19,7 @@ or tested on hardware. [V] = verified (read on the laptop, in source, or in the 
   is already set in the running kernel [V], so the kernel needs no change. A guard unit (`ramoops-load.service`)
   loads the module only if the reservation really took effect (see "KASLR"). `systemd-pstore` (already enabled
   [V]) archives records to **`/var/lib/systemd/pstore/`**. The DT has no wake alarm on the RTC, so
-  **`rtcwake` can't work**. The remote test wakes the laptop with Wi-Fi WoWLAN instead.
+  **`rtcwake` couldn't work** then (since 2026-12-06 `rtc-cntp` provides rtc1 with an alarm, see below). The remote test wakes the laptop with Wi-Fi WoWLAN instead.
 
 ## What changed
 
@@ -66,8 +66,10 @@ Toplevel: kernel `k2dqwxgnidpls8h25ycq47s46r3sgsln-linux-…-7.3.3` (identical t
 
 ## RTC wake: not possible
 
-**Update 2026-12-06:** timed wake works another way: a CPU-timer (CNTP) rtc device for s2idle, and the
-ADSP time-and-alarm timers for poweroff/hibernate, both as lab modules. See
+**Update 2026-12-06:** timed wake works another way. For s2idle there is `rtc-cntp` (pkgs/rtc-cntp,
+loaded at boot): rtc1 with an alarm on the CPU's physical timer, so `rtcwake -d rtc1 -m freeze` and
+suspend-then-hibernate work. For poweroff/hibernate the ADSP time-and-alarm timers work, so far as a
+lab module. See
 `docs/troubleshooting.md` ("Wake alarm"). The rtc-pm8xxx alarm itself stays unusable as described below.
 
 `/sys/class/rtc/rtc0` (`rtc-pm8xxx`, pmk8550) has **no `wakealarm`** [V], because `hamoa-pmics.dtsi` marks it

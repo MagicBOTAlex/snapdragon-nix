@@ -29,7 +29,7 @@ With that DTB (and no other change):
 - **RTC wake is not available**: the PMIC RTC (`rtc-pm8xxx … rtc@6100`) has no `wakealarm` and its
   DT carries `qcom,no-alarm`. Removing that property makes probe fail with
   `request_irq(215) … -EPERM` (IRQ is protected), and the RTC then disappears entirely. So
-  `rtcwake` cannot be used on this unit; wake sources are WoWLAN (works), lid (chatters, disabled),
+  `rtcwake` could not be used on this unit at the time (update 2026-12-06: `rtc-cntp` now provides rtc1 with an alarm); wake sources are WoWLAN (works), lid (chatters, disabled),
   USB (disabled) and possibly the EC power key (does not work yet).
 - Deep-state counters (`qcom_stats/{cxsd,aosd,ddr}`) stay 0 with WoWLAN armed, because the Wi-Fi
   wake path keeps the SoC out of full collapse. Measuring the deep states needs a non-WoWLAN wake.

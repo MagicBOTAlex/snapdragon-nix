@@ -23,10 +23,10 @@
 #                             (resume without the display driver / iomem=relaxed for
 #                             /dev/mem on claimed MMIO); clear removes them
 #
-# Environment: LAPTOP (botsnap@192.168.50.84), SERVO (10.42.0.73),
+# Environment: LAPTOP (botsnap@192.168.50.218, Wi-Fi), SERVO (192.168.50.91),
 #   OUT (camera frames and logs, default /tmp/bench), CAM (/dev/video0)
 set -uo pipefail
-LAPTOP=${LAPTOP:-botsnap@192.168.50.84}; IP=${LAPTOP#*@}
+LAPTOP=${LAPTOP:-botsnap@192.168.50.218}; IP=${LAPTOP#*@}
 SERVO=${SERVO:-192.168.50.91}; OUT=${OUT:-/tmp/bench}; CAM=${CAM:-/dev/video0}
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
 FFMPEG=${FFMPEG:-$(command -v ffmpeg || echo "nix shell nixpkgs#ffmpeg-headless -c ffmpeg")}

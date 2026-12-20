@@ -3,12 +3,15 @@
 # watch for N seconds for a spontaneous boot. Prints time-to-wake from the
 # moment the host went unreachable.
 #   tools/aspire-s5-test [watch_seconds] [down_timeout]
+# History: the "self-wake" this was written for (2026-12-03) turned out to be a crash and reset
+# at poweroff (vreg_l3j_0p8, fixed in 73f6041, docs/troubleshooting.md). Since then a poweroff
+# stays off; the script is still a quick "does poweroff stay off" check.
 set -euo pipefail
 WATCH=${1:-300}; DOWNTO=${2:-90}
-UP() { ssh -o ConnectTimeout=3 -o BatchMode=yes botmain@192.168.50.84 true 2>/dev/null; }
+UP() { ssh -o ConnectTimeout=3 -o BatchMode=yes ${LAPTOP:-botsnap@192.168.50.218} true 2>/dev/null; }
 
 echo "powering off"
-ssh -o ConnectTimeout=6 botmain@192.168.50.84 'sudo systemctl poweroff' || true
+ssh -o ConnectTimeout=6 ${LAPTOP:-botsnap@192.168.50.218} 'sudo systemctl poweroff' || true
 
 # 1) wait until it is actually down
 t0=$(date +%s); down=0
