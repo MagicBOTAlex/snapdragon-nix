@@ -179,7 +179,7 @@
       name = "drm-bridge-aux-bridge-runtime-pm";
       file = ./2656-drm-bridge-aux-bridge-enable-runtime-PM.patch;
       group = "usb-pm";
-      where = "kernel";
+      where = "module:aux-bridge";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "USB PHY power domains could never power off: the aux bridge child sat in them without runtime PM.";
@@ -235,7 +235,7 @@
         name = e.stem;
         file = ./. + "/${e.stem}.patch";
         group = e.group or "hibernate";
-        where = "kernel";
+        where = e.where or "kernel";
         upstream = "local";
         dropWhen = e.dropWhen or "in the kernel source";
         inherit (e) why;
@@ -256,13 +256,14 @@
       }
       # 2635 was one patch for both mailboxes. It is split by driver because
       # the IPCC is built in (its half has to be in the kernel) and the CPUCP
-      # mailbox is a module (its half can be a replacement module).
+      # mailbox is a module (its half is a replacement module).
       {
         stem = "2635-mailbox-qcom-ipcc-re-enable-signals-after-hibernation-restore";
         why = "The IPCC mailbox signals stay off after a restore.";
       }
       {
         stem = "2635b-mailbox-qcom-cpucp-re-enable-channels-after-hibernation-restore";
+        where = "module:qcom-cpucp-mbox";
         why = "The CPUCP mailbox channels stay off after a restore (SCMI times out).";
       }
       {
@@ -283,6 +284,7 @@
       }
       {
         stem = "2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore";
+        where = "module:sbsa-gwdt";
         why = "A userspace-started watchdog resets the machine about 30 s after a restore.";
       }
       {
@@ -315,6 +317,7 @@
       }
       {
         stem = "2650-media-iris-reload-the-firmware-after-hibernation-restore";
+        where = "module:qcom-iris";
         why = "The video codec fails until reboot after a restore.";
       }
       {
@@ -335,6 +338,7 @@
       }
       {
         stem = "2660-input-pm8941-pwrkey-skip-release-only-glitch";
+        where = "module:pm8941-pwrkey";
         group = "input";
         why = "The Fn key's glitch on KPDPWR became a synthetic power-key press and powered the machine off (needs dts/aspire14-pwrkey-quirk.dtso).";
       }

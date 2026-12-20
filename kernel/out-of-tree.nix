@@ -8,6 +8,13 @@
   acer-aspire-ai-ec = pkgs.callPackage ../pkgs/acer-aspire-ai-ec { inherit kernel; };
   hid-acer-aspire-kbd = pkgs.callPackage ../pkgs/hid-acer-aspire-kbd { inherit kernel; };
   qcom-battmgr = pkgs.callPackage ../pkgs/qcom-battmgr { inherit kernel disabledGroups; };
+  # More replacement modules: in-tree drivers with patches/series.nix entries
+  # marked where = "module:<name>".
+  aux-bridge = pkgs.callPackage ../pkgs/aux-bridge { inherit kernel disabledGroups; };
+  qcom-iris = pkgs.callPackage ../pkgs/qcom-iris { inherit kernel disabledGroups; };
+  qcom-cpucp-mbox = pkgs.callPackage ../pkgs/qcom-cpucp-mbox { inherit kernel disabledGroups; };
+  pm8941-pwrkey = pkgs.callPackage ../pkgs/pm8941-pwrkey { inherit kernel disabledGroups; };
+  sbsa-gwdt = pkgs.callPackage ../pkgs/sbsa-gwdt { inherit kernel disabledGroups; };
   leds-lm3644 = pkgs.callPackage ../pkgs/leds-lm3644 { inherit kernel; };
   rtc-cntp = pkgs.callPackage ../pkgs/rtc-cntp { inherit kernel; };
   ov05c10 = pkgs.callPackage ../pkgs/ov05c10 { inherit kernel; };
