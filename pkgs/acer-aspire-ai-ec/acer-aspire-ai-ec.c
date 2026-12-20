@@ -11,7 +11,9 @@
  * The expected rate is once a second with a 10-sample moving average (ACPI \_SB.I2C6._DSM "Temp to EC"). Without the feed the EC sees
  * 0 C and never spins the fan. This driver does the feed from the SoC
  * thermal zones, exposes the fan speed and the EC thermistors via hwmon,
- * acknowledges EC events and sends the modern standby notifications.
+ * acknowledges EC events and sends the modern standby notifications. It also
+ * marks the keyboard as powered (as ACPI ECKB._PS0 does), so the EC handles
+ * the keyboard backlight itself: F11 levels and the idle auto-off.
  *
  * Because the EC derives the fan speed only from the fed value, a fan curve
  * can be applied in software: fan_curve maps the measured SoC temperature to
@@ -63,9 +65,14 @@
 #define ACER_EC_TRT_MAX			120
 #define ACER_EC_F1SL			0x9a	/* fan 1 RPM, 16-bit LE */
 #define ACER_EC_F2SL			0x9c	/* fan 2 RPM, 16-bit LE */
+#define ACER_EC_ECDR			0xa3	/* device ready flags */
+#define ACER_EC_ECDR_KBD		BIT(6)	/* keyboard powered (ECKB._PS0) */
 #define ACER_EC_CSST			0xa6	/* modern standby notify */
 #define ACER_EC_CSST_MS_ENTER		BIT(6)
 #define ACER_EC_CSST_MS_EXIT		BIT(7)
+#define ACER_EC_CSST_POLL_MS		20
+#define ACER_EC_CSST_TIMEOUT_MS		1000
+#define ACER_EC_KBD_SETTLE_MS		2000	/* enter -> exit at probe */
 #define ACER_EC_T1LB			0xb0	/* SoC Tj fed by the OS, deci-C LE */
 #define ACER_EC_T1HB			0xb1
 
@@ -138,6 +145,10 @@ MODULE_PARM_DESC(feed, "Feed the SoC temperature to the EC fan controller (defau
 static bool standby_notify = true;
 module_param(standby_notify, bool, 0444);
 MODULE_PARM_DESC(standby_notify, "Send modern standby enter/exit (EC 0xA6) on suspend/resume (default: on)");
+
+static bool kbd_ready = true;
+module_param(kbd_ready, bool, 0444);
+MODULE_PARM_DESC(kbd_ready, "Tell the EC the keyboard is powered (EC 0xA3 bit 6, like ECKB._PS0) so it runs the F11 backlight levels and idle-off itself (default: on)");
 
 /* the A14 EC reports a second, independently moving tach at 0x9C/0x9D */
 static bool fan2 = true;
@@ -318,6 +329,9 @@ struct acer_ec {
 	int real_dc;				/* averaged SoC temperature, deci-C */
 	bool feeding;
 	unsigned int ticks;
+
+	/* keyboard backlight bring-up, second half */
+	struct delayed_work kbd_work;
 };
 
 static int acer_ec_command(struct acer_ec *ec, u8 cmd, u8 arg0, u8 arg1,
@@ -781,6 +795,90 @@ static int acer_ec_standby_notify(struct acer_ec *ec, u8 bit)
 	return acer_ec_ram_write(ec, ACER_EC_CSST, val | bit);
 }
 
+/* ---- keyboard backlight ---- */
+
+/*
+ * The EC drives the keyboard backlight itself (EC RAM 0x31 levels 0/1/2 on
+ * the F11 hotkey, 30 s idle-off, wake on typing), but only after it has
+ * brought up its keyboard-light state. That bring-up needs EC RAM 0xA3
+ * bit 6, which Windows sets in \_SB.ECKB._PS0 (read, OR 0x40, write; the
+ * EC owns bit 7), and it runs on a modern standby transition. Without it
+ * the EC only forces the light fully on and ignores the level.
+ */
+static int acer_ec_kbd_mark_ready(struct acer_ec *ec)
+{
+	u8 val;
+	int ret;
+
+	guard(mutex)(&ec->lock);
+
+	ret = acer_ec_ram_read(ec, ACER_EC_ECDR, &val);
+	if (ret)
+		return ret;
+	if (val & ACER_EC_ECDR_KBD)
+		return 0;
+
+	return acer_ec_ram_write(ec, ACER_EC_ECDR, val | ACER_EC_ECDR_KBD);
+}
+
+/*
+ * Second half of the probe-time standby pair. The EC keeps the enter bit
+ * until it handles the exit edge, then clears both bits at once.
+ */
+static void acer_ec_kbd_work(struct work_struct *work)
+{
+	struct acer_ec *ec = container_of(to_delayed_work(work), struct acer_ec,
+					  kbd_work);
+	struct device *dev = &ec->client->dev;
+	unsigned int waited;
+	u8 val = 0;
+	int ret;
+
+	ret = acer_ec_standby_notify(ec, ACER_EC_CSST_MS_EXIT);
+	if (ret)
+		goto err;
+
+	for (waited = 0; waited < ACER_EC_CSST_TIMEOUT_MS; waited += ACER_EC_CSST_POLL_MS) {
+		msleep(ACER_EC_CSST_POLL_MS);
+		scoped_guard(mutex, &ec->lock)
+			ret = acer_ec_ram_read(ec, ACER_EC_CSST, &val);
+		if (ret)
+			goto err;
+		if (!(val & (ACER_EC_CSST_MS_ENTER | ACER_EC_CSST_MS_EXIT))) {
+			dev_info(dev, "keyboard backlight handed to the EC\n");
+			return;
+		}
+	}
+	ret = -ETIMEDOUT;
+err:
+	dev_warn(dev, "keyboard backlight bring-up failed: %d\n", ret);
+}
+
+/* Never leave the EC in standby: run a pending exit now (unbind, suspend). */
+static void acer_ec_kbd_flush(void *data)
+{
+	struct acer_ec *ec = data;
+
+	flush_delayed_work(&ec->kbd_work);
+}
+
+/* Probe: set the flag and send the enter edge; the work sends the exit. */
+static int acer_ec_kbd_start(struct acer_ec *ec)
+{
+	int ret;
+
+	ret = acer_ec_kbd_mark_ready(ec);
+	if (ret)
+		return ret;
+
+	ret = acer_ec_standby_notify(ec, ACER_EC_CSST_MS_ENTER);
+	if (ret)
+		return ret;
+
+	schedule_delayed_work(&ec->kbd_work, msecs_to_jiffies(ACER_EC_KBD_SETTLE_MS));
+	return 0;
+}
+
 /* ---- probe / pm ---- */
 
 static int acer_ec_probe(struct i2c_client *client)
@@ -811,6 +909,21 @@ static int acer_ec_probe(struct i2c_client *client)
 			return dev_err_probe(dev, ret, "EC does not respond\n");
 	}
 	dev_dbg(dev, "EC thermistor 1: %u C\n", raw);
+
+	if (kbd_ready) {
+		ret = devm_delayed_work_autocancel(dev, &ec->kbd_work, acer_ec_kbd_work);
+		if (ret)
+			return ret;
+
+		/* runs before the autocancel action */
+		ret = devm_add_action_or_reset(dev, acer_ec_kbd_flush, ec);
+		if (ret)
+			return ret;
+
+		ret = acer_ec_kbd_start(ec);
+		if (ret)
+			dev_warn(dev, "keyboard backlight bring-up failed: %d\n", ret);
+	}
 
 	if (feed) {
 		ret = acer_ec_find_zones(ec);
@@ -867,6 +980,9 @@ static int acer_ec_suspend(struct device *dev)
 	struct acer_ec *ec = dev_get_drvdata(dev);
 	int ret;
 
+	if (kbd_ready)
+		acer_ec_kbd_flush(ec);
+
 	/*
 	 * No sampling while the SoC is in modern standby; leaving
 	 * the last (possibly hot) value in place could keep the fan running
@@ -888,6 +1004,13 @@ static int acer_ec_resume(struct device *dev)
 {
 	struct acer_ec *ec = dev_get_drvdata(dev);
 	int ret;
+
+	/* like ECKB._PS0 on every keyboard D0, before the exit edge */
+	if (kbd_ready) {
+		ret = acer_ec_kbd_mark_ready(ec);
+		if (ret)
+			dev_warn(dev, "keyboard ready flag failed: %d\n", ret);
+	}
 
 	if (standby_notify) {
 		ret = acer_ec_standby_notify(ec, ACER_EC_CSST_MS_EXIT);
