@@ -185,7 +185,7 @@ new file mode 100644
 index 0000000..37d2809
 --- /dev/null
 +++ b/drivers/media/i2c/hm1092.c
-@@ -0,0 +1,929 @@
+@@ -0,0 +1,938 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Himax HM1092 monochrome near-infrared image sensor driver.
@@ -234,6 +234,12 @@ index 0000000..37d2809
 +/* IR illuminator: 10 Hz blink, well inside the controller safety timer. */
 +#define HM1092_FLASH_PULSE_US		50000
 +#define HM1092_FLASH_PERIOD_MS		100
++
++/*
++ * Grouped parameter hold: exposure and gain only take effect on the
++ * hold -> release edge (the init table ends with the same 01/00 pair).
++ */
++#define HM1092_REG_GROUP_HOLD		CCI_REG8(0x0104)
 +
 +#define HM1092_REG_STREAM		CCI_REG8(0x0100)
 +#define HM1092_STREAM_STANDBY		0x00
@@ -568,15 +574,18 @@ index 0000000..37d2809
 +
 +	switch (ctrl->id) {
 +	case V4L2_CID_EXPOSURE:
-+		ret = cci_write(hm1092->regmap, HM1092_REG_EXPOSURE_H,
-+				(ctrl->val >> 8) & 0xff, NULL);
-+		if (!ret)
-+			ret = cci_write(hm1092->regmap, HM1092_REG_EXPOSURE_L,
-+					ctrl->val & 0xff, NULL);
++		ret = cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 1, NULL);
++		cci_write(hm1092->regmap, HM1092_REG_EXPOSURE_H,
++			  (ctrl->val >> 8) & 0xff, &ret);
++		cci_write(hm1092->regmap, HM1092_REG_EXPOSURE_L,
++			  ctrl->val & 0xff, &ret);
++		cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 0, &ret);
 +		break;
 +	case V4L2_CID_ANALOGUE_GAIN:
-+		ret = cci_write(hm1092->regmap, HM1092_REG_ANALOG_GAIN,
-+				ctrl->val, NULL);
++		ret = cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 1, NULL);
++		cci_write(hm1092->regmap, HM1092_REG_ANALOG_GAIN,
++			  ctrl->val, &ret);
++		cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 0, &ret);
 +		break;
 +	case V4L2_CID_TEST_PATTERN:
 +		ret = cci_write(hm1092->regmap, HM1092_REG_TEST_PATTERN,

@@ -1,0 +1,45 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] soundwire: qcom: disable runtime PM on remove
+
+qcom_swrm_probe() enables runtime PM as its last step, after
+sdw_bus_master_add(), but qcom_swrm_remove() never disables it. When the
+driver is bound again (module reload, or the audio stack being reloaded
+after a hibernation restore), runtime PM is still enabled while
+sdw_bus_master_add() registers the master device; the driver core
+resumes the parent first, swrm_runtime_resume() runs on a bus that is not
+set up yet and dereferences NULL in sdw_bus_exit_clk_stop():
+
+  Unable to handle kernel NULL pointer dereference at ... 000000000000022c
+  pc : sdw_bus_exit_clk_stop+0x50/0x1a8 [soundwire_bus]
+  lr : swrm_runtime_resume+0x198/0x250 [soundwire_qcom]
+   ...
+   __device_attach
+   device_register
+   sdw_master_device_add
+   sdw_bus_master_add
+   qcom_swrm_probe
+
+Disable runtime PM (and autosuspend) in remove, leaving the device
+suspended, so a new probe starts from the same state as the first one.
+---
+diff -ruN a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c	2026-12-05 00:17:28.698517598 +0100
++++ b/drivers/soundwire/qcom.c	2026-12-05 00:17:57.178851565 +0100
+@@ -1732,6 +1732,17 @@
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
+ 
+ 	sdw_bus_master_delete(&ctrl->bus);
++
++	/*
++	 * Undo the runtime PM setup of probe. Left enabled, it makes the next
++	 * probe's sdw_bus_master_add() runtime-resume the controller (the
++	 * driver core resumes the parent of the new master device) before the
++	 * bus is set up: NULL dereference in sdw_bus_exit_clk_stop().
++	 */
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_dont_use_autosuspend(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
++
+ 	clk_disable_unprepare(ctrl->hclk);
+ }
+ 

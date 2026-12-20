@@ -786,7 +786,7 @@ index 0000000..0989a6e
 +	if (code->index > 0)
 +		return -EINVAL;
 +
-+	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
 +
 +	return 0;
 +}
@@ -798,7 +798,7 @@ index 0000000..0989a6e
 +	if (fse->index >= ARRAY_SIZE(ov05c10_supported_modes))
 +		return -EINVAL;
 +
-+	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
++	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
 +		return -EINVAL;
 +
 +	fse->min_width = ov05c10_supported_modes[fse->index].width;
@@ -830,7 +830,7 @@ index 0000000..0989a6e
 +	fmt->format.width = mode->width;
 +	fmt->format.height = mode->height;
 +	/* Only one raw bayer(GRBG) order is supported */
-+	fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
 +	fmt->format.field = V4L2_FIELD_NONE;
 +	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 +
@@ -1010,7 +1010,7 @@ index 0000000..0989a6e
 +		.format = {
 +			.width = MODE_WIDTH,
 +			.height = MODE_HEIGHT,
-+			.code = MEDIA_BUS_FMT_SGRBG10_1X10,
++			.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 +			.field = V4L2_FIELD_NONE,
 +			.colorspace = V4L2_COLORSPACE_RAW,
 +		}

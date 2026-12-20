@@ -1,0 +1,57 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] media: iris: reload the firmware after hibernation restore
+
+A hibernation image is restored after a cold boot, which removes the
+video firmware from the secure world. The driver's core state still says
+INIT, so the runtime resume takes the short path that only wakes up
+firmware that is already loaded:
+
+  qcom-iris aa00000.video-codec: failed to resume
+
+and every open of the decoder or encoder fails until the next reboot.
+
+Add a .restore callback that takes the core back to DEINIT (and frees the
+HFI queues, as iris_core_deinit() does, without touching the hardware).
+The next open then goes through iris_core_init(): power on, load and boot
+the firmware, as after a normal boot.
+---
+diff -ruN a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+--- a/drivers/media/platform/qcom/iris/iris_probe.c	2026-12-05 00:33:22.465374791 +0100
++++ b/drivers/media/platform/qcom/iris/iris_probe.c	2026-12-05 00:33:22.475308393 +0100
+@@ -506,9 +506,34 @@
+ 	return ret;
+ }
+ 
++/*
++ * Hibernation restore. The cold boot in between removed the firmware from the
++ * secure world, so the runtime resume, which only wakes up firmware that is
++ * still loaded, cannot work ("failed to resume", and every open fails until
++ * the next reboot). Take the core back to DEINIT instead: the next open loads
++ * and boots the firmware again, as the first one after boot does.
++ */
++static int __maybe_unused iris_pm_restore(struct device *dev)
++{
++	struct iris_core *core = dev_get_drvdata(dev);
++
++	mutex_lock(&core->lock);
++	if (core->state == IRIS_CORE_INIT) {
++		iris_hfi_queues_deinit(core);
++		core->state = IRIS_CORE_DEINIT;
++	}
++	mutex_unlock(&core->lock);
++
++	return pm_runtime_force_resume(dev);
++}
++
+ static const struct dev_pm_ops iris_pm_ops = {
+-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+-				pm_runtime_force_resume)
++	.suspend = pm_sleep_ptr(pm_runtime_force_suspend),
++	.resume = pm_sleep_ptr(pm_runtime_force_resume),
++	.freeze = pm_sleep_ptr(pm_runtime_force_suspend),
++	.thaw = pm_sleep_ptr(pm_runtime_force_resume),
++	.poweroff = pm_sleep_ptr(pm_runtime_force_suspend),
++	.restore = pm_sleep_ptr(iris_pm_restore),
+ 	SET_RUNTIME_PM_OPS(iris_pm_suspend, iris_pm_resume, NULL)
+ };
+ 

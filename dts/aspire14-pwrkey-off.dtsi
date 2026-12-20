@@ -1,0 +1,14 @@
+/*
+ * Option 1 — Windows parity for the bare-Fn KPDPWR pulse.
+ *
+ * Windows never enables the PON KPDPWR interrupt (INT_EN_SET bit 7); Linux's
+ * pm8941-pwrkey does. Disabling the pwrkey child removes the Linux subscription
+ * so the ~0.2 ms Fn pulse is never reported.
+ *
+ * Trade-off: the real power button also stops producing KEY_POWER on a short
+ * press (long press still forces power-off at the PMIC; the desktop menu still
+ * works).
+ */
+&pon_pwrkey {
+	status = "disabled";
+};

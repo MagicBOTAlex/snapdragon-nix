@@ -1,0 +1,25 @@
+/* IR illuminator: the PM8550 flash LED block, no IR sensor link.
+ *
+ * On Windows the IR LED is "LED1" of the flash block, driven on flash channels
+ * 1 and 4 together, each at half the current: IrLedCurrentMilliampere 700 ->
+ * 350 mA per channel, safety timer 1270 ms, hardware strobe fired by PM8550
+ * GPIO1. leds-qcom-flash splits the current equally over led-sources, so one
+ * node with both channels gives the same split.
+ *
+ * Flash current is Windows' 700 mA total; the timeout is capped far below the
+ * Windows safety timer (200 ms) and torch to 2 x 25 mA while bringing it up.
+ */
+#include <dt-bindings/leds/common.h>
+
+&pm8550_flash {
+	status = "okay";
+
+	ir_flash: led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_IR>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <50000>;
+		flash-max-microamp = <700000>;
+		flash-max-timeout-us = <200000>;
+	};
+};

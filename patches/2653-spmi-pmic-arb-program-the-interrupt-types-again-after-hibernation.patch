@@ -1,0 +1,111 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] spmi: pmic-arb: program the interrupt types again after hibernation
+
+A hibernation image is restored after a cold boot, in which the PMICs lose
+the interrupt type and polarity of every peripheral. The interrupt core
+writes them only when an interrupt is requested, so an interrupt that was
+requested before the image was written never fires again, or fires with
+the wrong sense, unless the boot kernel happened to request the same one.
+On the Acer Aspire 14 AI (X1P42100) the power key (pm8941-pwrkey behind
+the modular qcom-pon, which is not in the initrd) is dead after a restore,
+and the PMIC temperature alarms storm.
+
+Add a restore_noirq callback that programs the type of every mapped
+interrupt again and re-enables the arbiter's accumulator for every
+interrupt that is not masked. Masked interrupts get that from
+qpnpint_irq_unmask() right after this phase, but wakeup interrupts stay
+unmasked across the suspend, so without it the power key could no longer
+wake a later s2idle.
+---
+diff -ruN a/drivers/spmi/spmi-pmic-arb.c b/drivers/spmi/spmi-pmic-arb.c
+--- a/drivers/spmi/spmi-pmic-arb.c	2026-12-05 00:51:08.430984967 +0100
++++ b/drivers/spmi/spmi-pmic-arb.c	2026-12-05 02:57:07.613530527 +0100
+@@ -2159,6 +2159,80 @@
+ 	spmi_pmic_arb_deregister_buses(pmic_arb);
+ }
+ 
++/*
++ * Hibernation restore. The PMICs went through a power cycle, which resets the
++ * interrupt type and polarity of every peripheral. The interrupt core programs
++ * them only when an interrupt is requested, so an interrupt that was requested
++ * before the image was written, and that the boot kernel did not set up for a
++ * driver of its own, never fires again (the power key is dead after a restore)
++ * or fires with the wrong sense. Program the type of every mapped interrupt
++ * again, and enable the arbiter's accumulator for every interrupt that is not
++ * masked. Masked ones get it from qpnpint_irq_unmask() when they are unmasked
++ * after this phase, but wakeup interrupts (the power key) stay unmasked across
++ * the suspend and would never be enabled in the arbiter again.
++ */
++static int __maybe_unused spmi_pmic_arb_restore_noirq(struct device *dev)
++{
++	struct spmi_pmic_arb *pmic_arb = dev_get_drvdata(dev);
++	const struct pmic_arb_ver_ops *ver_ops = pmic_arb->ver_ops;
++	int i;
++
++	for (i = 0; i < pmic_arb->buses_available; i++) {
++		struct spmi_pmic_arb_bus *bus = pmic_arb->buses[i];
++		unsigned int apid, id, count = 0, enabled = 0;
++
++		for (apid = bus->min_apid; apid <= bus->max_apid; apid++) {
++			u16 ppid = bus->apid_data[apid].ppid;
++			u8 sid = (ppid >> 8) & 0x1F;
++			u8 per = ppid & 0xFF;
++
++			if (bus->apid_data[apid].irq_ee != pmic_arb->ee)
++				continue;
++
++			for (id = 0; id < 8; id++) {
++				struct irq_data *d;
++				struct irq_desc *desc;
++				unsigned long flags;
++				unsigned int irq, type;
++
++				irq = irq_find_mapping(bus->domain,
++						       spec_to_hwirq(sid, per, id, apid));
++				if (!irq)
++					continue;
++
++				d = irq_domain_get_irq_data(bus->domain, irq);
++				if (!d)
++					continue;
++
++				type = irqd_get_trigger_type(d);
++				if (type == IRQ_TYPE_NONE)
++					continue;
++
++				desc = irq_data_to_desc(d);
++				raw_spin_lock_irqsave(&desc->lock, flags);
++				qpnpint_irq_set_type(d, type);
++				if (!irqd_irq_masked(d)) {
++					writel_relaxed(SPMI_PIC_ACC_ENABLE_BIT,
++						       ver_ops->acc_enable(bus, apid));
++					enabled++;
++				}
++				raw_spin_unlock_irqrestore(&desc->lock, flags);
++				count++;
++			}
++		}
++
++		dev_info(&bus->spmic->dev,
++			 "hibernation restore: type of %u interrupts programmed again, %u enabled\n",
++			 count, enabled);
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops spmi_pmic_arb_pm_ops = {
++	.restore_noirq = pm_sleep_ptr(spmi_pmic_arb_restore_noirq),
++};
++
+ static const struct of_device_id spmi_pmic_arb_match_table[] = {
+ 	{ .compatible = "qcom,spmi-pmic-arb", },
+ 	{ .compatible = "qcom,x1e80100-spmi-pmic-arb", },
+@@ -2173,6 +2247,7 @@
+ 	.driver		= {
+ 		.name	= "spmi_pmic_arb",
+ 		.of_match_table = spmi_pmic_arb_match_table,
++		.pm	= &spmi_pmic_arb_pm_ops,
+ 	},
+ };
+ module_platform_driver(spmi_pmic_arb_driver);

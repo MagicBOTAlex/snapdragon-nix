@@ -6,12 +6,21 @@
 # Between writing the image and restoring it the machine does a full cold
 # boot; everything that keeps state in hardware or firmware is reset while the
 # restored kernel still believes it is unchanged. The kernel side is handled
-# by patches 2631/2633/2634/2636-2638 (modules/kernel.nix) and the fixed LPI
-# table region (dts/aspire14-gic-lpi.dtsi). This module adds the parts that
+# by patches 2631-2654 (modules/kernel.nix) and the fixed LPI table region
+# (dts/aspire14-gic-lpi.dtsi). This module adds the parts that
 # need the boot kernel (initrd) or userspace. Details: docs/hibernate.md.
 { config, lib, pkgs, ... }:
 let
   cfg = config.snapdragon.hibernate;
+  # The audio stack, top (machine driver) first. All of it is unloaded before
+  # the ADSP is stopped (patches 2643/2644 make these modules reloadable).
+  audioModules = [
+    "snd_soc_x1e80100"
+    "snd_soc_wsa884x" "snd_soc_wcd938x" "snd_soc_wcd938x_sdw"
+    "snd_soc_lpass_va_macro" "snd_soc_lpass_tx_macro" "snd_soc_lpass_rx_macro" "snd_soc_lpass_wsa_macro"
+    "soundwire_qcom" "pinctrl_sm8550_lpass_lpi"
+    "q6apm_lpass_dais" "q6apm_dai" "q6prm_clocks" "q6prm" "snd_q6apm"
+  ];
 in
 {
   options.snapdragon.hibernate.enable = lib.mkEnableOption
@@ -60,42 +69,80 @@ in
     '';
 
     systemd.services.hibernate-pre = {
-      description = "Prepare devices for hibernation (Wi-Fi, Bluetooth, audio, DSP users)";
+      description = "Prepare devices for hibernation (Wi-Fi, Bluetooth, audio, DSPs)";
       wantedBy = [ "hibernate.target" ];
       before = [ "systemd-hibernate.service" ];
       unitConfig.DefaultDependencies = false;
-      path = [ pkgs.kmod pkgs.kbd pkgs.systemd ];
+      path = [ pkgs.kmod pkgs.kbd pkgs.systemd pkgs.gnugrep ];
       serviceConfig.Type = "oneshot";
       script = ''
+        log() { echo "$*"; echo "hibernate-pre: $*" > /dev/kmsg; }
+
         # GPU: with the compositor active, adreno's freeze times out waiting
         # for in-flight GPU work and the kernel aborts the hibernation
         # ("Timeout waiting for GPU to suspend", -EBUSY). Switching to another
         # VT deactivates the graphical session, so it stops rendering first.
         fgconsole > /run/hib-vt 2>/dev/null || echo 1 > /run/hib-vt
-        chvt 2 && sleep 1 && echo "switched to VT 2 (from $(cat /run/hib-vt))"
+        chvt 2 && sleep 1 && log "switched to VT 2 (from $(cat /run/hib-vt))"
 
         # Wi-Fi and Bluetooth (WCN7850): the firmware is gone after the cold
         # boot. Unload now, load again after resume (a normal first probe).
-        modprobe -r ath12k_wifi7 ath12k && echo "ath12k unloaded" || echo "ath12k unload failed"
-        modprobe -r hci_uart btqca && echo "hci_uart unloaded" || echo "hci_uart unload failed"
+        modprobe -r ath12k_wifi7 ath12k && log "ath12k unloaded" || log "ath12k unload failed"
+        modprobe -r hci_uart btqca && log "hci_uart unloaded" || log "hci_uart unload failed"
 
-        # LPASS audio: its registers are only reachable while the ADSP runs,
-        # and the ADSP is dead after the cold boot; any LPASS access then
-        # stalls the bus and resets the SoC (runtime suspend of the SoundWire
-        # masters right after resume). Unbind the audio stack so no LPASS
-        # device is in the image. Audio stays off until the next boot.
-        cd /sys/bus/platform/devices
-        for d in sound audio-codec *.soundwire *.codec *.pinctrl; do
-          [ -e "$d/driver" ] || continue
-          drv=$(readlink -f "$d/driver")
-          case "$(basename "$drv")" in
-            x1e80100-tlmm) continue ;;   # the SoC TLMM, not LPASS
-          esac
-          # codec/macro drivers have no unbind attribute (suppress_bind_attrs);
-          # their parents (soundwire, sound card) are unbound instead
-          [ -e "$drv/unbind" ] || continue
-          echo "$d" > "$drv/unbind" && echo "unbound $d ($(basename "$drv"))" \
-            || echo "unbind $d failed"
+        # Video codec (iris): left alone. Unbinding it can deadlock against
+        # its own interrupt thread (iris driver bug), which hangs the
+        # hibernation; patch 2650 reloads its firmware after a restore.
+
+        # DSP users: the NPU load publisher talks to the CDSP over FastRPC.
+        systemctl stop npu-load.service 2>/dev/null && log "stopped npu-load" || true
+
+        # Audio: the LPASS codec macros take their clocks from the ADSP, so
+        # the whole audio stack has to be gone before the ADSP is stopped
+        # (several of these drivers cannot be unbound through sysfs). Unbind
+        # the card first (closes userspace's PCMs), then unload the modules;
+        # repeated passes sort out the dependency order.
+        d=/sys/bus/platform/devices/sound
+        [ -e $d/driver ] && echo sound > "$(readlink -f $d/driver)/unbind" && log "sound card unbound"
+        : > /run/hib-audio
+        for m in ${lib.concatStringsSep " " audioModules}; do
+          grep -q "^$m " /proc/modules && echo "$m" >> /run/hib-audio
+        done
+        for pass in 1 2 3 4 5 6; do
+          left=""
+          while read -r m; do
+            grep -q "^$m " /proc/modules || continue
+            rmmod "$m" 2>/dev/null || left="$left $m"
+          done < /run/hib-audio
+          [ -z "$left" ] && break
+          sleep 1
+        done
+        log "audio modules unloaded: $(wc -l < /run/hib-audio), still loaded:''${left:- none}"
+
+        # DSPs (ADSP: audio, battery/charger, USB-C; CDSP: NPU) do not survive
+        # the cold boot. Stop them cleanly so the image holds them as
+        # "offline"; hibernate-post starts them again. The ADSP is only
+        # stopped once nothing from the audio stack is left.
+        : > /run/hib-rproc
+        for r in /sys/class/remoteproc/remoteproc*; do
+          name=$(cat $r/name)
+          [ "$(cat $r/state)" = running ] || continue
+          if [ "$name" = adsp ] && [ -n "$left" ]; then
+            log "not stopping adsp: audio stack still loaded"; continue
+          fi
+          echo stop > $r/state && echo "$r" >> /run/hib-rproc && log "$name stopped"
+        done
+
+        # SMP2P (the DSP handshake bits) lives in SMEM, which the boot
+        # firmware rebuilds on every cold boot: after a restore our SMP2P items
+        # are gone and a DSP's "ready" never arrives (start times out). Unbind
+        # the SMP2P devices (the remoteprocs, their consumers, go with them);
+        # hibernate-post binds them again, which allocates fresh items and
+        # re-probes the remoteprocs, which then boot.
+        : > /run/hib-smp2p
+        for s in smp2p-adsp smp2p-cdsp; do
+          [ -e /sys/bus/platform/devices/$s/driver ] || continue
+          echo $s > /sys/bus/platform/drivers/qcom_smp2p/unbind && echo $s >> /run/hib-smp2p && log "unbound $s"
         done
 
         # PMIC temperature alarms: after the cold boot their PMIC-side config
@@ -107,64 +154,64 @@ in
           n=$(basename "$d")
           [ -e "/sys/bus/platform/devices/$n" ] || continue
           echo "$n" > /sys/bus/platform/drivers/spmi-temp-alarm/unbind \
-            && echo "$n" >> /run/hib-temp-alarm && echo "unbound temp-alarm $n"
+            && echo "$n" >> /run/hib-temp-alarm
         done
+        log "temp-alarm unbound: $(wc -l < /run/hib-temp-alarm)"
 
-        # Video codec (iris): its firmware and power state are gone after the cold
-        # boot and its resume then fails over and over ("failed to resume").
-        # Unbind it and probe it again after resume.
-        : > /run/hib-rebind
-        for d in aa00000.video-codec; do
-          [ -e "/sys/bus/platform/devices/$d/driver" ] || continue
-          drv=$(basename "$(readlink -f "/sys/bus/platform/devices/$d/driver")")
-          echo "$d" > "/sys/bus/platform/drivers/$drv/unbind" \
-            && echo "$drv $d" >> /run/hib-rebind && echo "unbound $d ($drv)"
-        done
-
-        # DSPs (ADSP: battery/charger, audio; CDSP: NPU) are reset by the cold
-        # boot too and cannot be restarted after a restore yet. Requests to
-        # them block for 10-20 s each (glink timeouts) and userspace piles up
-        # behind that, so remove their pollers before the image is taken: the
-        # NPU load publisher, the FastRPC channels and the battery driver.
-        # They stay off until the next boot.
-        systemctl stop npu-load.service 2>/dev/null && echo "stopped npu-load" || true
-        for d in /sys/bus/rpmsg/devices/*fastrpc*; do
-          [ -e "$d/driver" ] || continue
-          basename "$d" > /sys/bus/rpmsg/drivers/qcom,fastrpc/unbind \
-            && echo "unbound $(basename "$d")" || echo "unbind $(basename "$d") failed"
-        done
-        if [ -e /sys/bus/auxiliary/devices/pmic_glink.power-supply.0/driver ]; then
-          echo pmic_glink.power-supply.0 > "$(readlink -f /sys/bus/auxiliary/devices/pmic_glink.power-supply.0/driver)/unbind" \
-            && echo "unbound battmgr" || echo "unbind battmgr failed"
-        fi
       '';
     };
 
     systemd.services.hibernate-post = {
-      description = "Restore devices after hibernation (Wi-Fi, Bluetooth, sensors)";
+      description = "Restore devices after hibernation (DSPs, audio, Wi-Fi, Bluetooth, sensors)";
       wantedBy = [ "hibernate.target" ];
       after = [ "systemd-hibernate.service" ];
       unitConfig.DefaultDependencies = false;
-      path = [ pkgs.kmod pkgs.kbd ];
+      path = [ pkgs.kmod pkgs.kbd pkgs.systemd ];
       serviceConfig.Type = "oneshot";
       script = ''
+        log() { echo "$*"; echo "hibernate-post: $*" > /dev/kmsg; }
+
         if [ -s /run/hib-temp-alarm ]; then
           while read -r n; do
-            echo "$n" > /sys/bus/platform/drivers/spmi-temp-alarm/bind \
-              && echo "bound temp-alarm $n" || echo "bind temp-alarm $n failed"
+            echo "$n" > /sys/bus/platform/drivers/spmi-temp-alarm/bind || log "bind temp-alarm $n failed"
           done < /run/hib-temp-alarm
+          log "temp-alarm rebound"
         fi
-        if [ -s /run/hib-rebind ]; then
-          while read -r drv d; do
-            echo "$d" > "/sys/bus/platform/drivers/$drv/bind" \
-              && echo "bound $d ($drv)" || echo "bind $d ($drv) failed"
-          done < /run/hib-rebind
+
+        # DSPs: bind SMP2P again (fresh SMEM items); the remoteprocs re-probe
+        # as its consumers and boot by themselves. Start any that did not.
+        while read -r sdev; do
+          echo $sdev > /sys/bus/platform/drivers/qcom_smp2p/bind && log "bound $sdev" || log "bind $sdev failed"
+        done < /run/hib-smp2p
+        for name in adsp cdsp; do
+          st=missing
+          for i in $(seq 40); do
+            for r in /sys/class/remoteproc/remoteproc*; do
+              [ "$(cat $r/name 2>/dev/null)" = "$name" ] || continue
+              st=$(cat $r/state)
+              [ "$st" = offline ] && [ "$i" = 20 ] && { echo start > $r/state || true; }
+            done
+            [ "$st" = running ] && break
+            sleep 0.5
+          done
+          log "$name: $st"
+        done
+
+        # Audio stack back (reverse of the unload order); the card binds once
+        # the ADSP services are up.
+        if [ -s /run/hib-audio ]; then
+          tac /run/hib-audio | while read -r m; do modprobe "$m" || log "modprobe $m failed"; done
+          log "audio modules loaded"
         fi
-        modprobe hci_uart && echo "hci_uart loaded" || echo "hci_uart load failed"
-        modprobe ath12k_wifi7 && echo "ath12k loaded" || echo "ath12k load failed"
+
+        modprobe hci_uart && log "hci_uart loaded" || log "hci_uart load failed"
+        modprobe ath12k_wifi7 && log "ath12k loaded" || log "ath12k load failed"
 
         vt=$(cat /run/hib-vt 2>/dev/null || echo 1)
-        chvt "$vt" && echo "back on VT $vt"
+        chvt "$vt" && log "back on VT $vt"
+
+        # NPU load publisher (needs the CDSP)
+        systemctl start --no-block npu-load.service 2>/dev/null || true
       '';
     };
   };

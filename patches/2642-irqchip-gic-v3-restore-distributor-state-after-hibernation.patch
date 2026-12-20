@@ -1,0 +1,171 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] irqchip/gic-v3: restore the distributor SPI state after hibernation
+
+Between writing a hibernation image and restoring it the machine is power
+cycled, and the distributor holds what the boot kernel or the firmware
+programmed. The restored kernel never re-applies its own SPI
+configuration, so SPIs whose drivers stay bound across the cycle stay
+disabled or misconfigured. On X1P42100 the display subsystem's chained
+interrupt never fires again after a restore: every commit times out
+waiting for vblank and the screen stays black.
+
+Save the enable, group, trigger, priority and routing state of all SPIs
+and extended SPIs in a syscore suspend callback and write it back (with
+the interrupts disabled while reconfiguring) in the resume callback.
+---
+diff -ruN a/drivers/irqchip/irq-gic-v3.c b/drivers/irqchip/irq-gic-v3.c
+--- a/drivers/irqchip/irq-gic-v3.c	2026-12-04 18:37:18.198623893 +0100
++++ b/drivers/irqchip/irq-gic-v3.c	2026-12-04 18:37:41.481263333 +0100
+@@ -30,6 +30,8 @@
+ #include <linux/bits.h>
+ #include <linux/arm-smccc.h>
+ 
++#include <linux/syscore_ops.h>
++
+ #include <asm/cputype.h>
+ #include <asm/exception.h>
+ #include <asm/smp_plat.h>
+@@ -1971,6 +1973,143 @@
+ 		gic_chip.flags |= IRQCHIP_SUPPORTS_NMI;
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Hibernation: between writing the image and restoring it the machine goes
++ * through a full power cycle. The distributor then holds whatever the boot
++ * kernel (or the firmware) programmed, not the state the restored kernel
++ * expects: SPIs whose drivers stay bound across the cycle (chained handlers
++ * in particular, e.g. the display subsystem's interrupt) are left disabled
++ * or misconfigured and never fire again. Save the SPI configuration before
++ * the image is taken and write it back right after the restore.
++ */
++struct gic_hib_range {
++	unsigned int nr;		/* number of interrupts in the range */
++	u32 isenabler, igroupr, icfgr, ipriorityr, irouter, icenabler;
++	unsigned int first;		/* first INTID covered (32 for SPIs) */
++	u32 *enable, *group, *cfg, *prio;
++	u64 *route;
++};
++
++static struct gic_hib_range gic_hib[2];
++static unsigned int gic_hib_nr_ranges;
++
++static int gic_hib_alloc(struct gic_hib_range *r)
++{
++	r->enable = kcalloc(DIV_ROUND_UP(r->nr, 32), sizeof(u32), GFP_KERNEL);
++	r->group = kcalloc(DIV_ROUND_UP(r->nr, 32), sizeof(u32), GFP_KERNEL);
++	r->cfg = kcalloc(DIV_ROUND_UP(r->nr, 16), sizeof(u32), GFP_KERNEL);
++	r->prio = kcalloc(DIV_ROUND_UP(r->nr, 4), sizeof(u32), GFP_KERNEL);
++	r->route = kcalloc(r->nr, sizeof(u64), GFP_KERNEL);
++	if (!r->enable || !r->group || !r->cfg || !r->prio || !r->route)
++		return -ENOMEM;
++	return 0;
++}
++
++/* register offset of interrupt @i (0-based within the range) for a register
++ * with @bits bits per interrupt */
++static void __iomem *gic_hib_reg(u32 reg, unsigned int first, unsigned int i,
++				 unsigned int bits)
++{
++	return gic_data.dist_base + reg + ((first + i) * bits) / 8;
++}
++
++static int gic_hib_suspend(void *data)
++{
++	unsigned int n, i;
++
++	for (n = 0; n < gic_hib_nr_ranges; n++) {
++		struct gic_hib_range *r = &gic_hib[n];
++		unsigned int f = r->first;
++
++		for (i = 0; i < r->nr; i += 32) {
++			r->enable[i / 32] = readl_relaxed(gic_hib_reg(r->isenabler, f, i, 1));
++			r->group[i / 32] = readl_relaxed(gic_hib_reg(r->igroupr, f, i, 1));
++		}
++		for (i = 0; i < r->nr; i += 16)
++			r->cfg[i / 16] = readl_relaxed(gic_hib_reg(r->icfgr, f, i, 2));
++		for (i = 0; i < r->nr; i += 4)
++			r->prio[i / 4] = readl_relaxed(gic_hib_reg(r->ipriorityr, f, i, 8));
++		for (i = 0; i < r->nr; i++)
++			r->route[i] = readq_relaxed(gic_hib_reg(r->irouter, f, i, 64));
++	}
++	return 0;
++}
++
++static void gic_hib_resume(void *data)
++{
++	unsigned int n, i, changed = 0;
++
++	for (n = 0; n < gic_hib_nr_ranges; n++) {
++		struct gic_hib_range *r = &gic_hib[n];
++		unsigned int f = r->first;
++
++		for (i = 0; i < r->nr; i += 32)
++			if (readl_relaxed(gic_hib_reg(r->isenabler, f, i, 1)) != r->enable[i / 32])
++				changed++;
++
++		/* configuration must only change while the interrupt is disabled */
++		for (i = 0; i < r->nr; i += 32)
++			writel_relaxed(~0U, gic_hib_reg(r->icenabler, f, i, 1));
++		gic_dist_wait_for_rwp();
++
++		for (i = 0; i < r->nr; i += 32)
++			writel_relaxed(r->group[i / 32], gic_hib_reg(r->igroupr, f, i, 1));
++		for (i = 0; i < r->nr; i += 16)
++			writel_relaxed(r->cfg[i / 16], gic_hib_reg(r->icfgr, f, i, 2));
++		for (i = 0; i < r->nr; i += 4)
++			writel_relaxed(r->prio[i / 4], gic_hib_reg(r->ipriorityr, f, i, 8));
++		for (i = 0; i < r->nr; i++)
++			gic_write_irouter(r->route[i], gic_hib_reg(r->irouter, f, i, 64));
++		for (i = 0; i < r->nr; i += 32)
++			writel_relaxed(r->enable[i / 32], gic_hib_reg(r->isenabler, f, i, 1));
++		gic_dist_wait_for_rwp();
++	}
++	pr_info("GICv3: distributor SPI state restored (%u enable words differed)\n", changed);
++}
++
++static const struct syscore_ops gic_hib_syscore_ops = {
++	.suspend = gic_hib_suspend,
++	.resume = gic_hib_resume,
++};
++
++static struct syscore gic_hib_syscore = {
++	.ops = &gic_hib_syscore_ops,
++};
++
++static int __init gic_hib_init(void)
++{
++	if (!gic_data.dist_base || !gic_data.domain)
++		return 0;
++
++	if (GIC_LINE_NR > 32) {
++		gic_hib[gic_hib_nr_ranges++] = (struct gic_hib_range){
++			.nr = GIC_LINE_NR - 32, .first = 32,
++			.isenabler = GICD_ISENABLER, .icenabler = GICD_ICENABLER,
++			.igroupr = GICD_IGROUPR, .icfgr = GICD_ICFGR,
++			.ipriorityr = GICD_IPRIORITYR, .irouter = GICD_IROUTER,
++		};
++	}
++	if (GIC_ESPI_NR) {
++		gic_hib[gic_hib_nr_ranges++] = (struct gic_hib_range){
++			.nr = GIC_ESPI_NR, .first = 0,
++			.isenabler = GICD_ISENABLERnE, .icenabler = GICD_ICENABLERnE,
++			.igroupr = GICD_IGROUPRnE, .icfgr = GICD_ICFGRnE,
++			.ipriorityr = GICD_IPRIORITYRnE, .irouter = GICD_IROUTERnE,
++		};
++	}
++	for (unsigned int n = 0; n < gic_hib_nr_ranges; n++)
++		if (gic_hib_alloc(&gic_hib[n])) {
++			gic_hib_nr_ranges = 0;
++			return -ENOMEM;
++		}
++
++	register_syscore(&gic_hib_syscore);
++	return 0;
++}
++device_initcall(gic_hib_init);
++#endif /* CONFIG_HIBERNATION */
++
+ static int __init gic_init_bases(phys_addr_t dist_phys_base,
+ 				 void __iomem *dist_base,
+ 				 struct redist_region *rdist_regs,

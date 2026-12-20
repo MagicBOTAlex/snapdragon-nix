@@ -20,6 +20,19 @@ let
 
   trim = import ../kernel/kernel-trim.nix { inherit lib; };
 
+  ccache = builtins.getEnv "SNAPDRAGON_CCACHE" != "";
+  ccacheCC =
+    let
+      cc = "${pkgs.stdenv.cc}/bin/${pkgs.stdenv.cc.targetPrefix}cc";
+    in
+    pkgs.buildPackages.writeShellScript "ccache-cc" ''
+      export CCACHE_DIR=/var/cache/ccache CCACHE_UMASK=007 CCACHE_COMPRESS=1
+      export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=20G
+      export CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros
+      [ -w "$CCACHE_DIR" ] || exec ${cc} "$@"
+      exec ${pkgs.buildPackages.ccache}/bin/ccache ${cc} "$@"
+    '';
+
   kernel = upstream.override (old: {
     kernelPatches = old.kernelPatches ++ [
       {
@@ -48,6 +61,11 @@ let
         patch = ../patches/2560-media-i2c-Add-OV05C10-camera-sensor-driver.patch;
       }
       {
+        # IR camera sensor (Himax HM1092, face-authentication camera).
+        name = "media-i2c-hm1092";
+        patch = ../patches/2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver.patch;
+      }
+      {
         # CAMSS resources for this SoC.
         name = "media-qcom-camss-x1p42100";
         patch = ../patches/2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;
@@ -69,16 +87,36 @@ let
       "2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering"
       "2633-pinctrl-qcom-save-and-restore-TLMM-across-hibernation"
       "2634-serial-qcom-geni-redo-port-setup-after-hibernation-restore"
+      "2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore"
       "2636-irqchip-gic-v3-its-replay-mappings-on-resume"
       "2637-irqchip-gic-v3-its-preallocate-msi-map-device-tables"
       "2638-irqchip-gic-v3-its-fixed-region-for-LPI-tables"
       "2639-PM-hibernate-flush-disk-cache-after-writing-the-image"
       "2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore"
       "2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore"
+      "2642-irqchip-gic-v3-restore-distributor-state-after-hibernation"
+      "2643-ASoC-codecs-wcd938x-remove-the-irq-domain-on-unbind"
+      "2644-soundwire-qcom-dispose-of-the-irq-mapping-on-remove"
+      "2646-soundwire-qcom-disable-runtime-pm-on-remove"
+      "2648-ASoC-qcom-q6apm-complete-the-unmap-command-with-its-own-opcode"
+      "2649-clk-qcom-reprogram-the-DP-RCGs-after-hibernation-restore"
+      "2650-media-iris-reload-the-firmware-after-hibernation-restore"
+      "2651-reset-gpio-keep-the-reset-gpio-device-across-a-rebind-of-the-GPIO-provider"
+      "2652-pinctrl-qcom-spmi-gpio-restore-the-pads-after-hibernation"
+      "2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation"
+      "2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation"
+      "2660-input-pm8941-pwrkey-skip-release-only-glitch"
     ];
     structuredExtraConfig = old.structuredExtraConfig // {
       VIDEO_OV05C10 = lib.kernel.module;
+      VIDEO_HM1092 = lib.kernel.module;
     } // trim;
+  } // lib.optionalAttrs ccache {
+    # Faster rebuilds on a builder: compile through ccache. Opt-in and impure
+    # (SNAPDRAGON_CCACHE=1 with --impure); the builder needs /var/cache/ccache
+    # (group nixbld, writable) in nix's extra-sandbox-paths, otherwise the
+    # wrapper just runs the compiler. A different derivation than the normal one.
+    extraMakeFlags = (old.extraMakeFlags or [ ]) ++ [ "CC=${ccacheCC}" ];
   });
 in
 {

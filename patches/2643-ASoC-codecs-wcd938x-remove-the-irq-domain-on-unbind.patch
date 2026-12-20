@@ -1,0 +1,51 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] ASoC: codecs: wcd938x: remove the irq domain on unbind
+
+wcd938x_irq_init() creates a linear irq domain whose ops are in this
+module and never removes it. After the driver is unbound and the module
+unloaded, the global domain list still holds the domain with ops pointing
+into freed module text, and the next irq lookup (for example a remoteproc
+subdevice calling of_irq_get() when the ADSP is started again) oopses in
+irq_find_matching_fwspec().
+
+Dispose of the mapping and remove the domain with a devm action, taken
+before the regmap irq chip so it is released after it.
+---
+diff -ruN a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
+--- a/sound/soc/codecs/wcd938x.c	2026-12-04 19:28:05.231901241 +0100
++++ b/sound/soc/codecs/wcd938x.c	2026-12-04 19:28:05.241669754 +0100
+@@ -2994,8 +2994,17 @@
+ 	.map = wcd_irq_chip_map,
+ };
+ 
++static void wcd938x_irq_domain_remove(void *data)
++{
++	struct irq_domain *domain = data;
++
++	irq_dispose_mapping(irq_find_mapping(domain, 0));
++	irq_domain_remove(domain);
++}
++
+ static int wcd938x_irq_init(struct wcd938x_priv *wcd, struct device *dev)
+ {
++	int ret;
+ 
+ 	wcd->virq = irq_domain_create_linear(NULL, 1, &wcd_domain_ops, NULL);
+ 	if (!(wcd->virq)) {
+@@ -3003,6 +3012,16 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * The domain's ops live in this module: remove it with the device,
++	 * or the global domain list keeps a pointer into freed module text
++	 * after the module is unloaded (any later irq lookup then oopses in
++	 * irq_find_matching_fwspec()).
++	 */
++	ret = devm_add_action_or_reset(dev, wcd938x_irq_domain_remove, wcd->virq);
++	if (ret)
++		return ret;
++
+ 	return devm_regmap_add_irq_chip(dev, wcd->regmap,
+ 					irq_create_mapping(wcd->virq, 0),
+ 					IRQF_ONESHOT, 0, &wcd938x_regmap_irq_chip,

@@ -1,0 +1,29 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] ASoC: qcom: q6apm: complete the unmap command with its own opcode
+
+The basic response to APM_CMD_SHARED_MEM_UNMAP_REGIONS stores hdr->opcode
+in apm->result.opcode. That is the opcode of the response packet
+(GPR_BASIC_RSP_RESULT), while q6apm_send_cmd_sync() waits for the opcode
+of the command it sent. The waiter never matches and every unmap runs
+into the 5 s timeout:
+
+  qcom-apm gprsvc:service:2:1: CMD timeout for [100100d] opcode
+
+Unbinding the sound card unmaps the fixed regions of four PCMs, so it took
+20 s (most of the time a hibernation needed before writing the image).
+
+Store the command opcode from the response payload, as the other basic
+responses do.
+---
+diff -ruN a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c	2026-12-05 00:24:29.229285999 +0100
++++ b/sound/soc/qcom/qdsp6/q6apm.c	2026-12-05 00:24:29.267928234 +0100
+@@ -952,7 +952,7 @@
+ 			wake_up(&apm->wait);
+ 			break;
+ 		case APM_CMD_SHARED_MEM_UNMAP_REGIONS:
+-			apm->result.opcode = hdr->opcode;
++			apm->result.opcode = result->opcode;
+ 			apm->result.status = 0;
+ 			rsp = data->payload;
+ 

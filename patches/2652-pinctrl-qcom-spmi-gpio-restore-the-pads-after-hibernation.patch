@@ -1,0 +1,167 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] pinctrl: qcom: spmi-gpio: restore the pads after hibernation
+
+The PMICs lose their GPIO configuration in the power cycle between writing
+and restoring a hibernation image, and the boot kernel only programs the
+pads of the devices it probes itself. The restored kernel still believes
+every pad is in the state it set. A supply that is switched by a PMIC GPIO
+then stays off although its regulator counts as enabled: on the Acer
+Aspire 14 AI (X1P42100) the three supplies of the first USB Type-C retimer
+are such regulators, and after a restore the retimer no longer answers:
+
+  ps883x_retimer 1-0008: failed to set orientation: -6
+  pmic_glink_altmode ...: failed to setup retimer to USB: -6
+
+(the second retimer has its supplies on TLMM GPIOs, which are restored).
+
+Save the registers of every pad that was configured through this driver on
+freeze_noirq and write them back on restore_noirq, in the order
+pmic_gpio_config_set() writes them. Pads Linux never configured are left
+to the firmware.
+---
+diff -ruN a/drivers/pinctrl/qcom/pinctrl-spmi-gpio.c b/drivers/pinctrl/qcom/pinctrl-spmi-gpio.c
+--- a/drivers/pinctrl/qcom/pinctrl-spmi-gpio.c	2026-12-05 00:51:16.794974074 +0100
++++ b/drivers/pinctrl/qcom/pinctrl-spmi-gpio.c	2026-12-05 00:51:39.504532659 +0100
+@@ -58,6 +58,9 @@
+ #define PMIC_GPIO_REG_EN_CTL			0x46
+ #define PMIC_GPIO_REG_LV_MV_ANA_PASS_THRU_SEL	0x4A
+ 
++/* registers written by pmic_gpio_config_set(), in the order it writes them */
++#define PMIC_GPIO_HIB_NREGS			7
++
+ /* PMIC_GPIO_REG_MODE_CTL */
+ #define PMIC_GPIO_REG_MODE_VALUE_SHIFT		0x1
+ #define PMIC_GPIO_REG_MODE_FUNCTION_SHIFT	1
+@@ -175,6 +178,10 @@
+ 	unsigned int	function;
+ 	unsigned int	atest;
+ 	unsigned int	dtest_buffer;
++	/* configured through this driver: put back after a hibernation restore */
++	bool		configured;
++	bool		hib_valid;
++	u8		hib_regs[PMIC_GPIO_HIB_NREGS];
+ };
+ 
+ struct pmic_gpio_state {
+@@ -332,6 +339,7 @@
+ 	}
+ 
+ 	pad->function = function;
++	pad->configured = true;
+ 
+ 	if (pad->analog_pass)
+ 		val = PMIC_GPIO_MODE_ANALOG_PASS_THRU;
+@@ -488,6 +496,7 @@
+ 	pad = pctldev->desc->pins[pin].drv_data;
+ 
+ 	pad->is_enabled = true;
++	pad->configured = true;
+ 	for (i = 0; i < nconfs; i++) {
+ 		param = pinconf_to_config_param(configs[i]);
+ 		arg = pinconf_to_config_argument(configs[i]);
+@@ -1234,6 +1243,97 @@
+ 	gpiochip_remove(&state->chip);
+ }
+ 
++/*
++ * Hibernation: the PMICs lose their GPIO configuration in the power cycle
++ * between writing and restoring the image, and the boot kernel only programs
++ * the pads of the devices it probes itself. The restored kernel still believes
++ * every pad is in the state it set, so e.g. a supply switched by a PMIC GPIO
++ * stays off although its regulator counts as enabled (on X1P42100 laptops one
++ * of the two USB Type-C retimers then no longer answers on I2C). Save the
++ * registers of every pad that was configured through this driver before the
++ * image is written, and write them back in the restored kernel. Pads Linux
++ * never touched are left to the firmware.
++ */
++static const u8 pmic_gpio_hib_regs[PMIC_GPIO_HIB_NREGS] = {
++	PMIC_GPIO_REG_DIG_VIN_CTL,
++	PMIC_GPIO_REG_DIG_PULL_CTL,
++	PMIC_GPIO_REG_DIG_OUT_CTL,
++	PMIC_GPIO_REG_MODE_CTL,
++	PMIC_GPIO_REG_LV_MV_ANA_PASS_THRU_SEL,
++	PMIC_GPIO_REG_LV_MV_DIG_OUT_SOURCE_CTL,
++	PMIC_GPIO_REG_EN_CTL,
++};
++
++static bool pmic_gpio_hib_skip(struct pmic_gpio_pad *pad, u8 reg)
++{
++	return !pad->lv_mv_type &&
++	       (reg == PMIC_GPIO_REG_LV_MV_ANA_PASS_THRU_SEL ||
++		reg == PMIC_GPIO_REG_LV_MV_DIG_OUT_SOURCE_CTL);
++}
++
++static int __maybe_unused pmic_gpio_freeze_noirq(struct device *dev)
++{
++	struct pmic_gpio_state *state = dev_get_drvdata(dev);
++	struct pmic_gpio_pad *pad;
++	int i, r, ret;
++
++	for (i = 0; i < state->chip.ngpio; i++) {
++		pad = state->ctrl->desc->pins[i].drv_data;
++		pad->hib_valid = false;
++		if (!pad->configured)
++			continue;
++
++		for (r = 0; r < PMIC_GPIO_HIB_NREGS; r++) {
++			if (pmic_gpio_hib_skip(pad, pmic_gpio_hib_regs[r]))
++				continue;
++
++			ret = pmic_gpio_read(state, pad, pmic_gpio_hib_regs[r]);
++			if (ret < 0)
++				break;
++
++			pad->hib_regs[r] = ret;
++		}
++
++		pad->hib_valid = r == PMIC_GPIO_HIB_NREGS;
++	}
++
++	return 0;
++}
++
++static int __maybe_unused pmic_gpio_restore_noirq(struct device *dev)
++{
++	struct pmic_gpio_state *state = dev_get_drvdata(dev);
++	struct pmic_gpio_pad *pad;
++	unsigned int count = 0;
++	int i, r;
++
++	for (i = 0; i < state->chip.ngpio; i++) {
++		pad = state->ctrl->desc->pins[i].drv_data;
++		if (!pad->hib_valid)
++			continue;
++
++		for (r = 0; r < PMIC_GPIO_HIB_NREGS; r++) {
++			if (pmic_gpio_hib_skip(pad, pmic_gpio_hib_regs[r]))
++				continue;
++
++			if (pmic_gpio_write(state, pad, pmic_gpio_hib_regs[r],
++					    pad->hib_regs[r]) < 0)
++				break;
++		}
++
++		count++;
++	}
++
++	dev_info(dev, "hibernation restore: %u pads programmed again\n", count);
++
++	return 0;
++}
++
++static const struct dev_pm_ops pmic_gpio_pm_ops = {
++	.freeze_noirq = pm_sleep_ptr(pmic_gpio_freeze_noirq),
++	.restore_noirq = pm_sleep_ptr(pmic_gpio_restore_noirq),
++};
++
+ static const struct of_device_id pmic_gpio_of_match[] = {
+ 	{ .compatible = "qcom,pm2250-gpio", .data = (void *) 10 },
+ 	/* pm660 has 13 GPIOs with holes on 1, 5, 6, 7, 8 and 10 */
+@@ -1319,6 +1419,7 @@
+ 	.driver = {
+ 		   .name = "qcom-spmi-gpio",
+ 		   .of_match_table = pmic_gpio_of_match,
++		   .pm = &pmic_gpio_pm_ops,
+ 	},
+ 	.probe	= pmic_gpio_probe,
+ 	.remove = pmic_gpio_remove,

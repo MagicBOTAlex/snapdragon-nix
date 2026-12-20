@@ -1,0 +1,181 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] clk: qcom: reprogram the DP RCGs after hibernation restore
+
+Between writing a hibernation image and restoring it the machine cold
+boots, and the firmware sets up the display clocks for its own use of the
+panel. On X1P42100 it leaves the eDP pixel RCG (DISP_CC_MDSS_DPTX3_PIXEL0,
+0x82a0) at 319.49 MHz, one pixel per clock (M/N 6661/28146 of the 1.35 GHz
+PHY clock). The restored kernel runs the interface with wide bus and wants
+159.745 MHz (M/N 3355/28353).
+
+Nothing writes the register after the restore: the clock framework still
+caches 159.745 MHz from before the image was written, and clk_set_rate()
+and clk_set_parent() return early when the request matches the cache. The
+interface then runs at twice its rate (the INTF frame counter advances at
+240 Hz instead of 120 Hz), underruns from the first frame and the panel
+stays black, although every DPU, DP and PHY register matches a normal
+boot. Writing the expected M/N/D by hand brings the picture back, and
+writing the stale values on a working display blanks it.
+
+Flag the RCGs that are fed by the DP PHYs from a .restore callback of the
+clock controller, and program a flagged RCG again from the cached parent
+and rate when it is next prepared. The consumer has the PHY running at
+that point, which the RCG needs to take a configuration; doing the write
+from .restore itself would be too early for that, and outside the clock
+framework's locking and runtime PM.
+---
+diff -ruN a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
+--- a/drivers/clk/qcom/clk-rcg2.c	2026-12-05 00:30:47.425612909 +0100
++++ b/drivers/clk/qcom/clk-rcg2.c	2026-12-05 00:30:47.496437886 +0100
+@@ -1100,7 +1100,65 @@
+ 	return clk_byte2_set_rate(hw, rate, parent_rate);
+ }
+ 
++/*
++ * Program the RCG again from the parent and rate the clock framework has
++ * cached.
++ *
++ * A hibernation image is restored after a cold boot: the registers hold what
++ * the firmware (or the boot kernel) set up for its own use of the display,
++ * while the framework skips every set_parent() and set_rate() that matches its
++ * cache, so the consumer's normal sequence never writes them. The clock
++ * controller flags the RCGs concerned in its .restore callback; the write is
++ * done when the RCG is next prepared. By then the consumer has powered the PHY
++ * that feeds it, which the RCG needs in order to take a new configuration.
++ */
++static int clk_rcg2_resync(struct clk_hw *hw,
++			   int (*set_rate)(struct clk_hw *hw, unsigned long rate,
++					   unsigned long parent_rate))
++{
++	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
++	struct clk_hw *parent = clk_hw_get_parent(hw);
++	unsigned long rate = clk_hw_get_rate(hw);
++	unsigned long parent_rate;
++	int index, ret;
++
++	if (!rcg->resync)
++		return 0;
++
++	rcg->resync = false;
++
++	if (!parent || !rate)
++		return 0;
++
++	parent_rate = clk_hw_get_rate(parent);
++	index = clk_hw_get_parent_index(hw);
++	if (!parent_rate || index < 0)
++		return 0;
++
++	/* set_rate() of these clocks keeps the source found in the register */
++	ret = regmap_update_bits(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg),
++				 CFG_SRC_SEL_MASK,
++				 rcg->parent_map[index].cfg << CFG_SRC_SEL_SHIFT);
++	if (!ret)
++		ret = set_rate(hw, rate, parent_rate);
++	if (ret)
++		pr_warn("%s: reprogramming after restore failed: %d\n",
++			clk_hw_get_name(hw), ret);
++	else
++		pr_debug("%s: reprogrammed for %lu Hz after restore\n",
++			 clk_hw_get_name(hw), rate);
++
++	/* not fatal: the clock is in the state it would be in without this */
++	return 0;
++}
++
++static int clk_byte2_prepare(struct clk_hw *hw)
++{
++	return clk_rcg2_resync(hw, clk_byte2_set_rate);
++}
++
+ const struct clk_ops clk_byte2_ops = {
++	.prepare = clk_byte2_prepare,
+ 	.is_enabled = clk_rcg2_is_enabled,
+ 	.get_parent = clk_rcg2_get_parent,
+ 	.set_parent = clk_rcg2_set_parent,
+@@ -1849,7 +1907,13 @@
+ 	return 0;
+ }
+ 
++static int clk_rcg2_dp_prepare(struct clk_hw *hw)
++{
++	return clk_rcg2_resync(hw, clk_rcg2_dp_set_rate);
++}
++
+ const struct clk_ops clk_dp_ops = {
++	.prepare = clk_rcg2_dp_prepare,
+ 	.is_enabled = clk_rcg2_is_enabled,
+ 	.get_parent = clk_rcg2_get_parent,
+ 	.set_parent = clk_rcg2_set_parent,
+diff -ruN a/drivers/clk/qcom/clk-rcg.h b/drivers/clk/qcom/clk-rcg.h
+--- a/drivers/clk/qcom/clk-rcg.h	2026-12-05 00:30:47.425650330 +0100
++++ b/drivers/clk/qcom/clk-rcg.h	2026-12-05 00:30:47.494379408 +0100
+@@ -160,6 +160,8 @@
+  * @cfg_off: defines the cfg register offset from the CMD_RCGR + CFG_REG
+  * @parked_cfg: cached value of the CFG register for parked RCGs
+  * @hw_clk_ctrl: whether to enable hardware clock control
++ * @resync: program the register again from the cached parent and rate at the
++ *	    next prepare (set after a hibernation restore)
+  */
+ struct clk_rcg2 {
+ 	u32			cmd_rcgr;
+@@ -175,6 +177,7 @@
+ 	u8			cfg_off;
+ 	u32			parked_cfg;
+ 	bool			hw_clk_ctrl;
++	bool			resync;
+ };
+ 
+ #define to_clk_rcg2(_hw) container_of(to_clk_regmap(_hw), struct clk_rcg2, clkr)
+diff -ruN a/drivers/clk/qcom/dispcc-x1e80100.c b/drivers/clk/qcom/dispcc-x1e80100.c
+--- a/drivers/clk/qcom/dispcc-x1e80100.c	2026-12-05 00:30:47.425665659 +0100
++++ b/drivers/clk/qcom/dispcc-x1e80100.c	2026-12-05 00:30:47.496639459 +0100
+@@ -1711,11 +1711,48 @@
+ 	return ret;
+ }
+ 
++/* RCGs fed by the DP PHYs. The firmware programs them for its own display setup. */
++static struct clk_rcg2 * const disp_cc_x1e80100_dp_rcgs[] = {
++	&disp_cc_mdss_dptx0_link_clk_src,
++	&disp_cc_mdss_dptx0_pixel0_clk_src,
++	&disp_cc_mdss_dptx0_pixel1_clk_src,
++	&disp_cc_mdss_dptx1_link_clk_src,
++	&disp_cc_mdss_dptx1_pixel0_clk_src,
++	&disp_cc_mdss_dptx1_pixel1_clk_src,
++	&disp_cc_mdss_dptx2_link_clk_src,
++	&disp_cc_mdss_dptx2_pixel0_clk_src,
++	&disp_cc_mdss_dptx2_pixel1_clk_src,
++	&disp_cc_mdss_dptx3_link_clk_src,
++	&disp_cc_mdss_dptx3_pixel0_clk_src,
++};
++
++/*
++ * Hibernation restore: the machine went through a cold boot, so these RCGs no
++ * longer hold what the clock framework has cached for them (on X1P42100 the
++ * firmware leaves the eDP pixel clock at one pixel per clock, twice the rate
++ * the restored kernel runs the interface at). Have them programmed again when
++ * their consumer next prepares them, see clk_rcg2_resync().
++ */
++static int disp_cc_x1e80100_restore(struct device *dev)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(disp_cc_x1e80100_dp_rcgs); i++)
++		disp_cc_x1e80100_dp_rcgs[i]->resync = true;
++
++	return 0;
++}
++
++static const struct dev_pm_ops disp_cc_x1e80100_pm_ops = {
++	.restore = pm_sleep_ptr(disp_cc_x1e80100_restore),
++};
++
+ static struct platform_driver disp_cc_x1e80100_driver = {
+ 	.probe = disp_cc_x1e80100_probe,
+ 	.driver = {
+ 		.name = "dispcc-x1e80100",
+ 		.of_match_table = disp_cc_x1e80100_match_table,
++		.pm = &disp_cc_x1e80100_pm_ops,
+ 	},
+ };
+ 

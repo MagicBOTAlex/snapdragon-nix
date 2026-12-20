@@ -1,0 +1,47 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] soundwire: qcom: dispose of the irq mapping on remove
+
+The controller interrupt is mapped from a level-high DT specifier but
+requested with IRQF_TRIGGER_RISING, which changes the mapping's type.
+The mapping outlives the device, so binding the driver again (module
+reload, or unbind/bind) fails:
+
+  irq: type mismatch, failed to map hwirq-202 for interrupt-controller@17000000!
+  qcom-soundwire 6ad0000.soundwire: Failed to request soundwire irq
+
+Dispose of the mapping with a devm action taken before the irq request,
+so it runs after the interrupt has been freed.
+---
+diff -ruN a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c	2026-12-04 19:49:10.399104552 +0100
++++ b/drivers/soundwire/qcom.c	2026-12-04 19:49:10.408666179 +0100
+@@ -1547,6 +1547,11 @@
+ DEFINE_SHOW_ATTRIBUTE(swrm_reg);
+ #endif
+ 
++static void qcom_swrm_dispose_irq(void *data)
++{
++	irq_dispose_mapping((unsigned int)(unsigned long)data);
++}
++
+ static int qcom_swrm_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1598,6 +1603,17 @@
+ 		ret = ctrl->irq;
+ 		goto err_init;
+ 	}
++	/*
++	 * The interrupt is requested as rising edge below, which changes the
++	 * type of the mapping created from the (level) DT specifier. Dispose
++	 * of the mapping when the device goes away (this action runs after
++	 * the devm irq is freed), or the next probe fails with "type
++	 * mismatch, failed to map hwirq".
++	 */
++	ret = devm_add_action_or_reset(dev, qcom_swrm_dispose_irq,
++				       (void *)(unsigned long)ctrl->irq);
++	if (ret)
++		goto err_init;
+ 
+ 	ctrl->hclk = devm_clk_get(dev, "iface");
+ 	if (IS_ERR(ctrl->hclk)) {

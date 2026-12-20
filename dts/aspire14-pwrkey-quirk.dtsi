@@ -1,0 +1,10 @@
+/*
+ * The Acer Aspire 14 AI's Fn key couples a short glitch onto the PMK8550
+ * KPDPWR line.  The PON driver's "release without press" fallback turned
+ * that into a synthetic KEY_POWER, which powered the machine off.  Ignore
+ * release-only PON events on this board; real presses still latch the
+ * status bit and are reported normally.
+ */
+&pon_pwrkey {
+	qcom,no-synthetic-press;
+};

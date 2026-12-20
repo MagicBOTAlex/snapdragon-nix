@@ -1,0 +1,59 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] reset: gpio: keep the reset-gpio device across a rebind of the GPIO provider
+
+The auxiliary reset-gpio device that the reset core creates for a shared
+"reset-gpios" line is registered as a child of the GPIO device (gpiochipN)
+and is never removed. The GPIO device however is deleted whenever the
+driver of the GPIO provider is unbound, and its sysfs directory goes with
+it, children included. When the provider is bound again the reset-gpio
+device is still on the lookup list, so no new one is created, and the old
+one cannot be bound any more:
+
+  reset_gpio reset.gpio.0: really_probe: driver_sysfs_add failed
+
+Its consumers then defer forever. On X1P42100 laptops the two WSA884x
+speaker amplifiers share a reset line on the LPASS LPI pin controller,
+which is unbound whenever the ADSP goes away (it takes its clocks from
+it), so after an ADSP restart, or a hibernation cycle that reloads the
+audio stack, the amplifiers fail with "Failed to get reset" and the sound
+card never comes back.
+
+Register the reset-gpio device as a child of the GPIO provider's own
+device, as the shared GPIO proxies are. That device stays across a rebind
+of its driver; the device link to the provider unbinds the reset-gpio
+driver when the provider goes away and probes it again when it is back.
+The GPIO lookup still refers to the GPIO device's firmware node.
+---
+diff -ruN a/drivers/reset/core.c b/drivers/reset/core.c
+--- a/drivers/reset/core.c	2026-12-05 00:44:07.797343112 +0100
++++ b/drivers/reset/core.c	2026-12-05 00:44:07.812954463 +0100
+@@ -1015,7 +1015,7 @@
+ 	struct property_entry properties[3] = { };
+ 	unsigned int offset, flags, lflags;
+ 	struct reset_gpio_lookup *rgpio_dev;
+-	struct device *parent;
++	struct device *gpio_dev, *parent;
+ 	int ret, prop = 0;
+ 
+ 	/*
+@@ -1070,9 +1070,18 @@
+ 	}
+ 
+ 	lflags = GPIO_PERSISTENT | (flags & GPIO_ACTIVE_LOW);
+-	parent = gpio_device_to_device(gdev);
++	gpio_dev = gpio_device_to_device(gdev);
++	/*
++	 * The reset-gpio device is never removed, but the GPIO device is
++	 * deleted whenever the driver of the GPIO provider is unbound. As a
++	 * child of the GPIO device the reset-gpio device would lose its sysfs
++	 * directory with it and could not be bound again once the provider is
++	 * back, leaving its consumers deferred forever. Hang it off the
++	 * provider's own device instead, which stays.
++	 */
++	parent = gpio_dev->parent ?: gpio_dev;
+ 	properties[prop++] = PROPERTY_ENTRY_STRING("compatible", "reset-gpio");
+-	properties[prop++] = PROPERTY_ENTRY_GPIO("reset-gpios", parent->fwnode, offset, lflags);
++	properties[prop++] = PROPERTY_ENTRY_GPIO("reset-gpios", gpio_dev->fwnode, offset, lflags);
+ 
+ 	/* Not freed on success, because it is persisent subsystem data. */
+ 	rgpio_dev = kzalloc_obj(*rgpio_dev);

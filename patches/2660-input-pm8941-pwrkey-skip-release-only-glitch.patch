@@ -1,0 +1,36 @@
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -81,6 +81,7 @@
+ 	u32 sw_debounce_time_us;
+ 	ktime_t sw_debounce_end_time;
+ 	bool last_status;
++	bool no_synthetic_press;
+ 	const struct pm8941_data *data;
+ };
+ 
+@@ -172,6 +173,15 @@
+ 						pwrkey->sw_debounce_time_us);
+ 
+ 	/*
++	 * On some boards the KPDPWR line sees a very short glitch (e.g. from
++	 * a key matrix line) that produces an interrupt without ever latching
++	 * the press status.  The code below would turn that into a synthetic
++	 * press and power the machine off; such boards can opt out.
++	 */
++	if (pwrkey->no_synthetic_press && !pwrkey->last_status && !sts)
++		return IRQ_HANDLED;
++
++	/*
+ 	 * Simulate a press event in case a release event occurred without a
+ 	 * corresponding press event.
+ 	 */
+@@ -269,6 +279,9 @@
+ 
+ 	pwrkey->dev = &pdev->dev;
+ 	pwrkey->data = of_device_get_match_data(&pdev->dev);
++	pwrkey->no_synthetic_press =
++		of_property_read_bool(pdev->dev.of_node,
++				      "qcom,no-synthetic-press");
+ 
+ 	parent = pdev->dev.parent;
+ 	regmap_node = pdev->dev.of_node;
