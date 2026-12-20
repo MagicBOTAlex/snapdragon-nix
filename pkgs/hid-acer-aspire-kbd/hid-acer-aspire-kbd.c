@@ -20,8 +20,12 @@
  * and platform::airplane (output report 0x0F, default trigger rfkill-none,
  * i.e. lit while every radio is blocked = airplane mode).
  *
- * The EC's second HID interface at 2-0071 has the same VID:PID; it has no
- * report 8 output in FF01:0080 and is driven exactly like hid-generic.
+ * The EC's second HID interface at 2-0071 has the same VID:PID and no report
+ * 8 output in FF01:0080; it is driven like hid-generic, plus one vendor report:
+ * `04 78 ff` / `04 79 ff` is the EC's touchpad-off / touchpad-on notification
+ * from its F10 hotkey. Once the keyboard is marked powered (EC RAM 0xA3 bit 6,
+ * acer-aspire-ai-ec kbd_ready) the EC leaves the toggle to the host, so this
+ * becomes KEY_TOUCHPAD_OFF / KEY_TOUCHPAD_ON on an "Acer EC hotkeys" device.
  */
 
 #include <linux/hid.h>
@@ -43,6 +47,10 @@
 #define AAK_RID_RADIO			0x0f
 #define AAK_MICKEY_PRESS		0x08	/* raw byte 1 of `08 08` */
 
+#define AAK_RID_EC_HOTKEY		0x04	/* 2-0071: `04 <code> ff` */
+#define AAK_HOTKEY_TOUCHPAD_OFF		0x78
+#define AAK_HOTKEY_TOUCHPAD_ON		0x79
+
 struct aak_led {
 	struct led_classdev cdev;
 	struct hid_device *hdev;
@@ -53,6 +61,7 @@ struct aak_led {
 struct aak_data {
 	struct hid_device *hdev;
 	struct input_dev *mic_input;	/* input dev of the FF01:0080 app */
+	struct input_dev *hotkeys;	/* 2-0071: EC hotkey notifications */
 	struct mutex lock;		/* serialises buf and output reports */
 	u8 *buf;			/* 2-byte DMA-safe output buffer */
 	struct aak_led mic;
@@ -144,10 +153,27 @@ static int aak_event(struct hid_device *hdev, struct hid_field *field,
 	return usage->hid == AAK_USAGE_MICKEY ? 1 : 0;
 }
 
+static void aak_key_stroke(struct input_dev *input, unsigned int code)
+{
+	input_report_key(input, code, 1);
+	input_sync(input);
+	input_report_key(input, code, 0);
+	input_sync(input);
+}
+
 static int aak_raw_event(struct hid_device *hdev, struct hid_report *report,
 			 u8 *data, int size)
 {
 	struct aak_data *d = hid_get_drvdata(hdev);
+
+	if (d && d->hotkeys && report->type == HID_INPUT_REPORT && size >= 2 &&
+	    data[0] == AAK_RID_EC_HOTKEY) {
+		if (data[1] == AAK_HOTKEY_TOUCHPAD_OFF)
+			aak_key_stroke(d->hotkeys, KEY_TOUCHPAD_OFF);
+		else if (data[1] == AAK_HOTKEY_TOUCHPAD_ON)
+			aak_key_stroke(d->hotkeys, KEY_TOUCHPAD_ON);
+		return 0;
+	}
 
 	if (!d || !d->mic_input || report->type != HID_INPUT_REPORT ||
 	    size < 2 || data[0] != AAK_RID_MIC)
@@ -160,6 +186,35 @@ static int aak_raw_event(struct hid_device *hdev, struct hid_report *report,
 		input_report_key(d->mic_input, KEY_MICMUTE, 0);
 		input_sync(d->mic_input);
 	}
+	return 0;
+}
+
+static int aak_register_hotkeys(struct aak_data *d)
+{
+	struct hid_device *hdev = d->hdev;
+	struct input_dev *input;
+	int ret;
+
+	input = devm_input_allocate_device(&hdev->dev);
+	if (!input)
+		return -ENOMEM;
+
+	input->name = "Acer EC hotkeys";
+	input->phys = hdev->phys;
+	input->id.bustype = hdev->bus;
+	input->id.vendor = hdev->vendor;
+	input->id.product = hdev->product;
+	input->id.version = hdev->version;
+	input->dev.parent = &hdev->dev;
+	input_set_capability(input, EV_KEY, KEY_TOUCHPAD_OFF);
+	input_set_capability(input, EV_KEY, KEY_TOUCHPAD_ON);
+
+	ret = input_register_device(input);
+	if (ret) {
+		hid_warn(hdev, "cannot register the EC hotkey input: %d\n", ret);
+		return 0;	/* hid-generic behaviour still works */
+	}
+	d->hotkeys = input;
 	return 0;
 }
 
@@ -189,9 +244,9 @@ static int aak_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	if (ret)
 		return ret;
 
-	/* 2-0071 (vendor/battery pages): behave like hid-generic. */
+	/* 2-0071 (vendor/battery pages): hid-generic plus the EC hotkeys. */
 	if (!aak_has_output(hdev, AAK_RID_MIC, AAK_APP_VENDOR))
-		return 0;
+		return aak_register_hotkeys(d);
 
 	if (!d->mic_input)
 		hid_warn(hdev, "no input device for FF01:0080, no KEY_MICMUTE\n");
@@ -274,5 +329,5 @@ static struct hid_driver aak_driver = {
 };
 module_hid_driver(aak_driver);
 
-MODULE_DESCRIPTION("Acer Aspire 14/16 AI EC keyboard: mic-mute key, mic-mute and airplane LEDs");
+MODULE_DESCRIPTION("Acer Aspire 14/16 AI EC keyboard: mic-mute and touchpad keys, mic-mute and airplane LEDs");
 MODULE_LICENSE("GPL");
