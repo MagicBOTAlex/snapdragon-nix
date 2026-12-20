@@ -336,6 +336,11 @@
         why = "The video codec fails until reboot after a restore.";
       }
       {
+        stem = "2672-media-iris-drop-the-firmware-IOMMU-mapping-on-hibernation-restore";
+        where = "module:qcom-iris";
+        why = "EL2 (no TZ): the firmware reload after a restore failed with -EEXIST on the old IOMMU mapping.";
+      }
+      {
         stem = "2651-reset-gpio-keep-the-reset-gpio-device-across-a-rebind-of-the-GPIO-provider";
         why = "The speaker amplifiers' shared reset line cannot be bound again; the sound card never comes back.";
       }

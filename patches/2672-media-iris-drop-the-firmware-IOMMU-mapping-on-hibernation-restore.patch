@@ -1,0 +1,65 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] media: iris: drop the firmware IOMMU mapping on hibernation restore
+
+Without TrustZone (Linux at EL2) iris loads its firmware itself and maps it
+in the video-firmware IOMMU domain. After a hibernation restore the core is
+taken back to DEINIT so that the next open loads the firmware again, but
+the restored kernel still holds the old mapping, and the reload fails:
+
+  qcom-iris aa00000.video-codec: failed to map firmware in IOMMU: -17
+  qcom-iris aa00000.video-codec: firmware download failed -17
+
+Drop the mapping in the restore callback, without touching the hardware,
+which is powered down at that point.
+
+Applies on top of "media: iris: reload the firmware after hibernation
+restore".
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_firmware.c
++++ b/drivers/media/platform/qcom/iris/iris_firmware.c
+@@ -275,6 +275,24 @@
+ 	return ret;
+ }
+ 
++/*
++ * Hibernation restore without TrustZone (EL2): the firmware image is gone
++ * after the cold boot, but the restored kernel still holds its IOMMU
++ * mapping, and loading it again fails with -EEXIST. Drop the mapping
++ * without touching the (powered down) hardware.
++ */
++void iris_fw_forget_mapping(struct iris_core *core)
++{
++	if (!core->fw.mapped_mem_size)
++		return;
++
++	if (iommu_unmap(core->fw.iommu_domain, IRIS_FW_START_ADDR,
++			core->fw.mapped_mem_size) != core->fw.mapped_mem_size)
++		dev_err(core->dev, "failed to unmap firmware in IOMMU\n");
++
++	core->fw.mapped_mem_size = 0;
++}
++
+ int iris_set_hw_state(struct iris_core *core, bool resume)
+ {
+ 	if (core->use_tz)
+--- a/drivers/media/platform/qcom/iris/iris_firmware.h
++++ b/drivers/media/platform/qcom/iris/iris_firmware.h
+@@ -10,6 +10,7 @@
+ 
+ int iris_fw_load(struct iris_core *core);
+ int iris_fw_unload(struct iris_core *core);
++void iris_fw_forget_mapping(struct iris_core *core);
+ int iris_set_hw_state(struct iris_core *core, bool resume);
+ 
+ int iris_fw_init(struct iris_core *core);
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -522,6 +522,7 @@
+ 		iris_hfi_queues_deinit(core);
+ 		core->state = IRIS_CORE_DEINIT;
+ 	}
++	iris_fw_forget_mapping(core);
+ 	mutex_unlock(&core->lock);
+ 
+ 	return pm_runtime_force_resume(dev);
