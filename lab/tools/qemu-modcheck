@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# QEMU smoke test for the replacement modules (and any other updates/ module) of
+# a built botsnap system. It runs on the desktop and never talks to the laptop.
+#
+#   qemu-modcheck [TOPLEVEL]
+#
+# TOPLEVEL is a built nixos-system path (default: build botsnap from
+# ../nixos-botsnap with this checkout as its snapdragon input). The test boots
+# TOPLEVEL/kernel (the real platform kernel Image, unchanged) on qemu-system-aarch64
+# -M virt -cpu max with a small initramfs and no disk. The kernel already has what
+# virt needs (PL011 console, GICv3, PSCI, virtio-mmio, gzip initrd), so no config
+# change is needed and none should be made for this test.
+#
+# Why it exists: the replacement modules are built outside the kernel tree
+# (kernel/replacement-module.nix). Static checks (depmod -e, vermagic, modprobe -n)
+# show that the symbols and paths resolve, but only a running kernel shows that the
+# module loader accepts each .ko, that every symbol links, and that module init and
+# exit do not oops. Hardware probing is not tested: virt has none of the Snapdragon
+# devices, so the drivers only register and wait. That still has to be checked on
+# the laptop.
+#
+# How: for every module in TOPLEVEL/kernel-modules/lib/modules/<ver>/updates/,
+# the host's modprobe --show-depends (run on the system's own depmod'ed tree, so
+# updates/ wins exactly as on the laptop) gives the insmod order of the module and
+# its dependencies. For each replacement module (its package has
+# share/replacement-modules) the same is done on the kernel's own modules tree, which
+# gives the stock in-tree copy that the fallback would use. All those files go
+# uncompressed into the initramfs together with a static busybox. The guest init:
+#   1. insmods each updates/ module after its dependencies (skipping what is
+#      already loaded) and prints
+#        MODCHECK OK   <module> taint=<t> <path>   taint O = the out-of-tree copy loaded
+#        MODCHECK FAIL <module> <error>            insmod of it or a dependency failed
+#   2. rmmods everything it loaded, over several passes so users go before what they
+#      use, and prints MODCHECK UNLOAD-STUCK <module> for anything left (module exit
+#      paths matter here: the audio stack is unloaded around hibernation).
+#   3. insmods the stock copy of each replacement module with its stock dependencies
+#      (MODCHECK STOCK OK/FAIL), which proves the fallback still loads.
+#   4. greps dmesg for "Unknown symbol", "disagrees about version", "Oops", "BUG:",
+#      "WARNING:", "Call trace" and "version magic", and powers off.
+# busybox insmod is used instead of busybox modprobe because the order already
+# comes from kmod's modprobe on the host, and busybox's own modprobe variants do
+# not always read kmod's modules.dep the same way.
+#
+# Output: a per-module table and the verdict; exit 0 only if every module loaded in
+# both passes, everything unloaded and dmesg has none of the patterns. The serial
+# log stays in the scratch dir.
+#
+# Environment: REPO (this flake, default two directories above this script),
+#   HOST (the downstream host flake, default $REPO/../nixos-botsnap),
+#   TMPDIR (scratch in $TMPDIR/qemu-modcheck, default /tmp),
+#   QEMU_TIMEOUT (seconds, default 900), QEMU_SMP (default 4)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=${REPO:-$(cd "$HERE/../.." && pwd)}
+HOST=${HOST:-$(cd "$REPO/.." && pwd)/nixos-botsnap}
+SCRATCH=${TMPDIR:-/tmp}/qemu-modcheck
+TIMEOUT=${QEMU_TIMEOUT:-900}
+SMP=${QEMU_SMP:-4}
+
+TOP=${1:-}
+if [ -z "$TOP" ]; then
+  echo "building botsnap toplevel (this checkout as snapdragon) ..." >&2
+  TOP=$(cd "$HOST" && nix build --impure --no-link --print-out-paths \
+    --override-input snapdragon "path:$REPO" \
+    .#nixosConfigurations.botsnap.config.system.build.toplevel)
+fi
+IMAGE=$(readlink -f "$TOP/kernel")
+MODROOT=$(readlink -f "$TOP/kernel-modules")
+VER=$(ls "$MODROOT/lib/modules")
+MODDIR=$MODROOT/lib/modules/$VER
+[ -d "$MODDIR/updates" ] || { echo "no updates/ in $MODDIR" >&2; exit 1; }
+# The kernel's own modules output (depmod'ed, no updates/): the stock fallback.
+STOCKDIR=$(readlink -f "$MODDIR/kernel"); STOCKDIR=${STOCKDIR%/kernel}
+STOCKROOT=${STOCKDIR%/lib/modules/*}
+
+# Tools from this flake's nixpkgs: a static aarch64 busybox for the guest, and
+# qemu, kmod, xz and cpio on the host.
+nixb() { nix build --no-link --print-out-paths --inputs-from "$REPO" "$@"; }
+BUSYBOX=$(nixb nixpkgs#pkgsCross.aarch64-multiplatform.pkgsStatic.busybox | tail -1)
+QEMU=$(nixb nixpkgs#qemu | tail -1)
+KMOD=$(nixb nixpkgs#kmod | tail -1)
+XZ=$(nixb nixpkgs#xz.bin | tail -1)
+CPIO=$(nixb nixpkgs#cpio | tail -1)
+export PATH=$KMOD/bin:$XZ/bin:$CPIO/bin:$PATH
+
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH"
+IR=$SCRATCH/initramfs
+mkdir -p "$IR"/{bin,proc,sys,dev,tmp,lib/modules/"$VER"}
+cp "$BUSYBOX/bin/busybox" "$IR/bin/busybox"
+chmod u+w "$IR/bin/busybox"
+
+# Plans: one "T <name> <path>" line per target, then its insmod lines
+# "I <name> <path relative to lib/modules/<ver>>" in dependency order.
+# plan = updates/ copies on the system tree, plan.stock = stock copies.
+add_plan() { # root moddir name plan
+  modprobe -d "$1" -S "$VER" --show-depends "$3" | while read -r verb path _; do
+    [ "$verb" = insmod ] || continue
+    rel=${path#"$2"/}; rel=${rel%.xz}
+    out=$IR/lib/modules/$VER/$rel
+    if [ ! -e "$out" ]; then
+      mkdir -p "$(dirname "$out")"
+      case "$path" in
+        *.xz) xz -dc "$path" > "$out" ;;
+        *) cp -L "$path" "$out" ;;
+      esac
+    fi
+    echo "I $(modinfo -F name "$path") $rel" >> "$4"
+  done
+}
+: > "$IR/plan"; : > "$IR/plan.stock"
+declare -A KIND
+for ko in "$MODDIR"/updates/*; do
+  base=$(basename "$ko"); base=${base%.xz}
+  name=$(modinfo -F name "$ko")
+  pkg=$(readlink -f "$ko"); pkg=${pkg%%/lib/modules/*}
+  echo "T $name updates/$base" >> "$IR/plan"
+  add_plan "$MODROOT" "$MODDIR" "$name" "$IR/plan"
+  if [ -d "$pkg/share/replacement-modules" ]; then
+    KIND[$name]=replacement
+    echo "T $name stock" >> "$IR/plan.stock"
+    add_plan "$STOCKROOT" "$STOCKDIR" "$name" "$IR/plan.stock"
+  else
+    KIND[$name]=extra
+  fi
+done
+# modules.builtin lets depmod and modprobe in the tree know the built-in modules.
+cp -L "$MODDIR"/modules.{order,builtin,builtin.modinfo} "$IR/lib/modules/$VER/"
+chmod u+w "$IR/lib/modules/$VER"/modules.*
+depmod -b "$IR" "$VER"
+
+cat > "$IR/init" <<EOF
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+M=/lib/modules/$VER
+echo "MODCHECK START \$(uname -r)"
+run_plan() { # plan tag
+  target=""; tfail=""
+  while read kind name path; do
+    case \$kind in
+      T) finish "\$2"; target=\$name; tpath=\$path; tfail="" ;;
+      I) [ -n "\$tfail" ] && continue
+         [ -d /sys/module/\$name/sections ] && continue
+         err=\$(insmod \$M/\$path 2>&1) || tfail="insmod_\$path:_\$(echo \$err | tr ' ' '_')" ;;
+    esac
+  done < "\$1"
+  finish "\$2"
+}
+finish() {
+  [ -n "\$target" ] || return 0
+  if [ -n "\$tfail" ]; then echo "MODCHECK \${1}FAIL \$target \$tfail"
+  elif [ -d /sys/module/\$target/sections ]; then
+    echo "MODCHECK \${1}OK \$target taint=\$(cat /sys/module/\$target/taint 2>/dev/null) \$tpath"
+  else echo "MODCHECK \${1}FAIL \$target not-in-sysfs"; fi
+}
+unload_all() {
+  for pass in 1 2 3 4 5 6 7 8 9 10; do
+    left=\$(cut -d' ' -f1 /proc/modules)
+    [ -z "\$left" ] && return 0
+    for m in \$left; do rmmod \$m 2>/dev/null; done
+  done
+  for m in \$(cut -d' ' -f1 /proc/modules); do echo "MODCHECK UNLOAD-STUCK \$m"; done
+}
+run_plan /plan ""
+unload_all
+echo "MODCHECK UNLOADED \$(wc -l < /proc/modules) left"
+run_plan /plan.stock "STOCK-"
+dmesg > /tmp/dmesg
+for p in "Unknown symbol" "disagrees about version" "version magic" "Oops" "BUG:" "WARNING:" "Call trace"; do
+  n=\$(grep -c "\$p" /tmp/dmesg)
+  echo "MODCHECK DMESG \$(echo \$p | tr ' ' '_') \$n"
+  grep "\$p" /tmp/dmesg | head -20 | sed 's/^/MODCHECK HIT /'
+done
+echo "MODCHECK TAINT \$(cat /proc/sys/kernel/tainted)"
+echo "MODCHECK END"
+sync
+poweroff -f
+EOF
+chmod +x "$IR/init"
+(cd "$IR" && find . | cpio -o -H newc --quiet | gzip -1) > "$SCRATCH/initramfs.gz"
+
+LOG=$SCRATCH/serial.log
+echo "booting $IMAGE in qemu (log: $LOG) ..." >&2
+# LD_LIBRARY_PATH from the desktop session (alsa-lib, pipewire-jack) would make
+# this qemu load libraries built against a different glibc.
+timeout "$TIMEOUT" env -u LD_LIBRARY_PATH "$QEMU/bin/qemu-system-aarch64" \
+  -M virt,gic-version=3 -cpu max -smp "$SMP" -m 4G -nographic -no-reboot \
+  -kernel "$IMAGE" -initrd "$SCRATCH/initramfs.gz" \
+  -append "console=ttyAMA0 earlycon=pl011,0x9000000 rdinit=/init panic=-1 loglevel=7" \
+  < /dev/null > "$LOG" 2>&1 || echo "qemu exited with $? (124 = timeout)" >&2
+tr -d '\r' < "$LOG" > "$LOG.txt"
+
+echo
+echo "kernel: $IMAGE"
+echo "system: $TOP"
+grep -q 'MODCHECK START' "$LOG.txt" || { echo "VERDICT: guest init never ran (see $LOG.txt)"; tail -30 "$LOG.txt"; exit 2; }
+fail=0
+res_of() { grep -E "^MODCHECK $1(OK|FAIL) $2 " "$LOG.txt" | head -1 | cut -d' ' -f2,4- ; }
+printf '%-18s %-12s %-40s %s\n' MODULE KIND "UPDATES COPY" "STOCK FALLBACK"
+for name in $(printf '%s\n' "${!KIND[@]}" | sort); do
+  u=$(res_of "" "$name"); s=-
+  [ -n "$u" ] || u="no result"
+  [[ $u == OK* ]] || fail=1
+  # A replacement module must be the out-of-tree copy (taint O), its fallback the
+  # in-tree one (no O).
+  if [ "${KIND[$name]}" = replacement ]; then
+    [[ $u == OK\ taint=*O* ]] || { [[ $u == OK* ]] && u="$u (NOT the out-of-tree copy)"; fail=1; }
+    s=$(res_of STOCK- "$name"); [ -n "$s" ] || s="no result"
+    [[ $s == STOCK-OK* ]] || fail=1
+    s=${s#STOCK-}; s=${s% stock}
+    [[ $s == OK\ taint=*O* ]] && { s="$s (out-of-tree, not stock)"; fail=1; }
+  fi
+  printf '%-18s %-12s %-40s %s\n' "$name" "${KIND[$name]}" "$u" "$s"
+done
+echo
+grep -E '^MODCHECK (UNLOAD-STUCK|UNLOADED|DMESG|HIT|TAINT) ' "$LOG.txt" | sed 's/^MODCHECK //'
+grep -q '^MODCHECK UNLOAD-STUCK' "$LOG.txt" && fail=1
+if grep -E '^MODCHECK DMESG ' "$LOG.txt" | awk '$4 != 0' | grep -q .; then fail=1; fi
+grep -q '^MODCHECK END' "$LOG.txt" || { echo "guest did not reach the end"; fail=1; }
+echo
+if [ "$fail" = 0 ]; then echo "VERDICT: all ${#KIND[@]} updates/ modules and the stock fallbacks loaded and unloaded, dmesg clean"
+else echo "VERDICT: problems (see $LOG.txt)"; fi
+exit "$fail"
