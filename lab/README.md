@@ -7,9 +7,14 @@ use the flake at the repository root.
 ```
 notes/      test reports and design notes, one per experiment
             (suspend, hibernate, VRR, mics, NPU, kernel trim, power, ...)
-tools/      helpers for the test bench: camera grab of the laptop screen,
-            power-button servo, serial console, power sampling, VRR/vblank
-            measurement, kernel-trim scripts, NPU benchmark scripts
+tools/      helpers for the test bench. `bench` is the entry point (hibernate
+            and sleep cycles with netconsole, camera frames and a device
+            check, deploy, test boot entries); `laptop/` holds the scripts it
+            pushes to the laptop (device check, register dumps, INTF frame
+            rate, webcam, video-decode check); `hib-video` records the
+            README demo. Also: power-button servo, serial console, power
+            sampling, VRR/vblank measurement, kernel-trim scripts, NPU
+            benchmark scripts
 firmware/   ESP32 sketches for the test bench: power-button servo,
             serial/UART bridge. Each needs a local secrets.h (Wi-Fi, OTA
             password); those are gitignored.

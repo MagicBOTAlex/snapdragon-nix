@@ -24,6 +24,14 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - OV05C10 sensor through CAMSS/CCI, libcamera SoftISP with a tuning file in
   `camera/`.
+- IR camera, HM1092 (CCI0 `0x24`), **partly working**. It streams 560×360 Y10P at
+  ~23.8 fps (CSIPHY0 → CSID0 → VFE0 RDI0; `lab/tools/laptop/irshot.sh`). Exposure, gain and
+  test pattern work, and test-pattern frames arrive intact. Not done yet:
+  - the IR illuminator: the Windows path (PM8550 flash ch1 + ch4 + GPIO1) does not light
+    anything here;
+  - proof that the sensor sees real IR;
+  - a normal app-facing camera: libcamera lists it, but only the raw media-graph capture
+    works.
 
 ## GPU
 
@@ -50,10 +58,10 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - Opt-in (`snapdragon.hibernate.enable`), with swap and the resume location
   set by the host. Details and every fix: `docs/hibernate.md`.
-- Verified: 5 consecutive restores in one session with Plasma running;
-  Wi-Fi reconnects, Bluetooth/BLE, GPU and the watchdog keep working.
-- After a resume, audio, battery readings and the NPU stay off until the next
-  reboot (the DSPs can't be restarted after a restore yet).
+- Verified after a restore: display (120 Hz), sound card and microphone, NPU,
+  battery readings, Wi-Fi, Bluetooth/BLE, camera, video decode, GPU,
+  watchdog.
+- s2idle in the restored session works too (power-button wake).
 
 ## Battery and charging
 
@@ -63,6 +71,13 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 ## Embedded controller
 
 - Acer EC driver: fan curve, mic-mute key and the mic/airplane LEDs.
+- **Keyboard backlight is handled by the EC itself.**
+  - F11 (Media mode) cycles off / half / full.
+  - The light switches off after 30 s idle and comes back on typing.
+  - At probe the driver sets EC RAM `0xA3` bit 6, as ACPI `ECKB._PS0` does on Windows,
+    then sends one modern-standby edge pair. Without that the EC keeps the light fully on
+    and ignores the key.
+  - It can be disabled with `acer_aspire_ai_ec.kbd_ready=0`.
 - `nixos/ec-fan.nix` is an optional user-space feeder; the kernel driver is the
   normal path.
 

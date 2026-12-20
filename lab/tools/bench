@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Test-bench driver for the laptop (run on the desktop). One entry point for
+# the steps every hibernate/sleep/display test repeats.
+#
+#   bench up [boot]           wait until the laptop answers ssh (and Plasma runs)
+#   bench sh 'cmd'            run a bash command on the laptop as botsnap
+#   bench root 'cmd'          ... as root
+#   bench cam NAME            camera frame of the laptop screen -> $OUT/NAME.jpg
+#   bench webcam NAME         picture from the laptop's own webcam -> $OUT/NAME.jpg
+#   bench power press|hold MS|status    power button via the ESP32 servo
+#   bench reset               hard power cycle (hold 9 s, then press)
+#   bench reboot              reboot; falls back to a hard power cycle if it hangs
+#   bench push                copy the laptop-side helpers (lab/tools/laptop/*) to ~/
+#   bench netcon              start netconsole capture -> $OUT/netcon.log
+#   bench check               device check on the laptop (screen, DSPs, Wi-Fi, BLE,
+#                             sound card, mic level, NPU, battery, failed units)
+#   bench dump TAG            display register/clock/DPCD snapshot on the laptop
+#   bench hib [NAME]          hibernate cycle: netconsole, image written, power button
+#                             if it really powered off, restored-or-not, camera, check
+#   bench sleep [NAME] [SECS] s2idle cycle, woken by Wake-on-LAN, camera, check
+#   bench deploy STOREPATH    copy a built system to the laptop and make it the boot default
+#   bench boot-entry nomsm|relaxed|clear   test boot entries derived from the default one
+#                             (resume without the display driver / iomem=relaxed for
+#                             /dev/mem on claimed MMIO); clear removes them
+#
+# Environment: LAPTOP (botsnap@192.168.50.84), SERVO (10.42.0.73),
+#   OUT (camera frames and logs, default /tmp/bench), CAM (/dev/video0)
+set -uo pipefail
+LAPTOP=${LAPTOP:-botsnap@192.168.50.84}; IP=${LAPTOP#*@}
+SERVO=${SERVO:-10.42.0.73}; OUT=${OUT:-/tmp/bench}; CAM=${CAM:-/dev/video0}
+HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
+FFMPEG=${FFMPEG:-$(command -v ffmpeg || echo "nix shell nixpkgs#ffmpeg-headless -c ffmpeg")}
+WOL_MAC=${WOL_MAC:-00:e0:4c:68:00:6d}
+
+ssh_() { ssh -o ConnectTimeout=4 -o BatchMode=yes "$LAPTOP" "$@"; }
+sh_() { printf '%s\n' "$1" | ssh_ bash -s; }
+ping_() { ping -c1 -W"${1:-1}" "$IP" >/dev/null 2>&1; }
+log() { echo "$(date +%T) $*"; }
+
+up() {  # up [boot]: wait for ssh; with "boot" also for plasmashell
+  local want=${1:-}
+  until ssh_ true 2>/dev/null; do sleep 3; done
+  [ "$want" = boot ] && until ssh_ pgrep plasmashell >/dev/null 2>&1; do sleep 3; done
+  return 0
+}
+cam() { $FFMPEG -loglevel error -y -f v4l2 -input_format mjpeg -video_size 1280x720 -i "$CAM" -vf "select=gte(n\,8)" -frames:v 1 -update 1 "$OUT/$1.jpg" && echo "$OUT/$1.jpg"; }
+power() { printf '%s\n' "$*" | nc -w $(( ${2:-0} / 1000 + 5 )) "$SERVO" 25; }
+bootid() { ssh_ cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
+netcon() {
+  for p in $(pgrep -x socat); do tr '\0' ' ' < /proc/$p/cmdline | grep -q 6666 && kill $p; done
+  : > "$OUT/netcon.log"
+  setsid nohup socat -u UDP-RECV:6666 OPEN:"$OUT/netcon.log",creat,append >/dev/null 2>&1 < /dev/null &
+  sh_ 'sudo bash ~/netcon.sh'
+}
+wait_back() {  # after a hibernate: image written, then back (pressing power if it is really off)
+  local t0=$(date +%s)
+  until grep -aq "Image flushed\|hibernation exit" "$OUT/netcon.log" || [ $(( $(date +%s) - t0 )) -gt 300 ]; do sleep 2; done
+  log "image flushed: $(grep -ac 'Image flushed' "$OUT/netcon.log")"
+  sleep 20
+  if ! ping_ 2; then
+    for i in $(seq 40); do ping_ && break; sleep 1; done
+    ping_ 2 || { log "powered off -> power button"; power press; }
+  fi
+  up
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+  up) up "$@" ;;
+  sh) sh_ "$1" ;;
+  root) sh_ "sudo bash -c $(printf '%q' "$1")" ;;
+  cam) cam "${1:-frame}" ;;
+  webcam)
+    n=${1:-webcam}; sh_ "~/camshot.sh $n"
+    scp -q "$LAPTOP:/tmp/camshot-$n.ppm" "$OUT/$n.ppm" && $FFMPEG -loglevel error -y -i "$OUT/$n.ppm" "$OUT/$n.jpg" && rm -f "$OUT/$n.ppm" && echo "$OUT/$n.jpg" ;;
+  power) power "$@" ;;
+  reset) power hold 9000; sleep 4; power press; up boot ;;
+  reboot)
+    ssh_ 'sudo systemctl reboot' 2>/dev/null; sleep 25
+    for i in $(seq 40); do ssh_ true 2>/dev/null && break; sleep 3; done
+    ssh_ true 2>/dev/null || { log "reboot hung -> hard power cycle"; power hold 9000; sleep 4; power press; }
+    up boot ;;
+  push) scp -q "$HERE"/laptop/* "$LAPTOP":~/ && ssh_ 'chmod +x ~/*.sh' && echo pushed ;;
+  netcon) netcon ;;
+  check) sh_ 'sudo loginctl unlock-sessions; ~/devcheck.sh' ;;
+  dump) sh_ "~/dispdump.sh ${1:?tag}" ;;
+  hib)
+    n=${1:-hib}; netcon; b=$(bootid)
+    sh_ "${PRE:-true}; sudo systemd-run --quiet --on-active=2 systemctl hibernate"
+    wait_back
+    [ "$b" = "$(bootid)" ] && log "RESTORED (same session)" || { log "FRESH BOOT (restore failed)"; exit 2; }
+    sleep 30; cam "$n"
+    grep -a "hibernate-post:" "$OUT/netcon.log" | cut -c16-
+    "$0" check ;;
+  sleep)
+    n=${1:-sleep}; secs=${2:-30}; b=$(bootid)
+    sh_ 'for x in /sys/bus/usb/devices/usb*/power/wakeup; do echo enabled | sudo tee $x >/dev/null; done
+         for x in /sys/class/net/enu2/device/../power/wakeup /sys/class/net/enu2/device/../../power/wakeup; do [ -e $x ] && echo enabled | sudo tee $x >/dev/null; done
+         sudo ethtool -s enu2 wol g 2>/dev/null || sudo $(nix build --no-link --print-out-paths nixpkgs#ethtool)/bin/ethtool -s enu2 wol g
+         sudo systemd-run --quiet --on-active=1 systemctl suspend'
+    sleep "$secs"; ping_ 2 && log "note: answers ping while 'asleep'"
+    python3 -I "$HERE/wol.py" "$WOL_MAC" >/dev/null
+    for i in $(seq 60); do ping_ && break; sleep 1; done
+    ping_ 2 || { log "no wake on LAN -> power button"; power press; }
+    up
+    [ "$b" = "$(bootid)" ] && log "RESUMED (same session)" || { log "FRESH BOOT"; exit 2; }
+    sh_ 'journalctl -b --no-pager -o short-precise | grep -E "PM: suspend (entry|exit)" | tail -2 | cut -c1-80'
+    sleep 10; cam "$n"; "$0" check ;;
+  deploy)
+    r=${1:?store path of the built system}
+    nix copy --no-check-sigs --to "ssh-ng://$LAPTOP" "$r" &&
+      sh_ "sudo nix-env -p /nix/var/nix/profiles/system --set $r && sudo $r/bin/switch-to-configuration boot && readlink /nix/var/nix/profiles/system" ;;
+  boot-entry)
+    # Test entries are derived from the installed system's default entry (loader.conf),
+    # so they follow a new generation after "bench deploy".
+    mk() {  # mk FILE TITLE EXTRA-OPTIONS
+      sh_ "set -e; E=\$(sudo sed -n 's/^default //p' /boot/loader/loader.conf); [ -n \"\$E\" ]
+           sudo sed 's/^title .*/title $2/; s/^options \\(.*\\)/options \\1 $3/' /boot/loader/entries/\$E | sudo tee /boot/loader/entries/$1 >/dev/null
+           sudo bootctl set-default $1; sudo grep -E '^(title|version)' /boot/loader/entries/$1"
+    }
+    case "${1:-}" in
+      nomsm) mk zz-resume-nomsm.conf "resume test (no display driver in boot kernel)" "modprobe.blacklist=msm,panel_edp,phy_qcom_edp" ;;
+      relaxed) mk zz-relaxed.conf "test (iomem=relaxed)" "iomem=relaxed" ;;
+      clear) sh_ 'sudo rm -f /boot/loader/entries/zz-resume-nomsm.conf /boot/loader/entries/zz-relaxed.conf; sudo bootctl set-default "" 2>/dev/null || true' ;;
+      *) echo "boot-entry nomsm|relaxed|clear"; exit 1 ;;
+    esac ;;
+  *) sed -n "2,28p" "$0"; exit 1 ;;
+esac

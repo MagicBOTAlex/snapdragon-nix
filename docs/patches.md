@@ -24,6 +24,18 @@ tested on the Acer Aspire 14 AI.
 | `2639-PM-hibernate-flush-disk-cache-after-writing-the-image` | Hibernation: flushes the disk cache after the image signature is written. |
 | `2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore` | Stops a userspace-started watchdog while the system is frozen and reprograms (or stops) it after a restore. Without it the machine resets about 30 s after a restore. |
 | `2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore` | Hibernation: reloads the zap shader and redoes the GMU RSC/PDC setup after a restore, so the GPU works again. |
+| `2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore` | Hibernation: re-enables the IPCC/CPUCP mailbox signals after a restore. |
+| `2642-irqchip-gic-v3-restore-distributor-state-after-hibernation` | Hibernation: saves and restores the GIC distributor's SPI enable/group/config/priority/routing state; the cold boot leaves the firmware's. |
+| `2643-ASoC-codecs-wcd938x-remove-the-irq-domain-on-unbind` | Makes the WCD938x codec reloadable (its IRQ domain leaked on unbind). |
+| `2644-soundwire-qcom-dispose-of-the-irq-mapping-on-remove` | Makes the SoundWire controller reloadable (stale IRQ mapping with the wrong type). |
+| `2646-soundwire-qcom-disable-runtime-pm-on-remove` | Makes the SoundWire controller reloadable: runtime PM stayed enabled after remove and the next probe oopsed in `sdw_bus_exit_clk_stop()`. |
+| `2648-ASoC-qcom-q6apm-complete-the-unmap-command-with-its-own-opcode` | Every q6apm memory unmap ran into a 5 s timeout (wrong opcode stored for the waiter); unbinding the sound card took 20 s. |
+| `2649-clk-qcom-reprogram-the-DP-RCGs-after-hibernation-restore` | Hibernation: the DP pixel/link clock generators are reprogrammed from the cached rate after a restore. The firmware leaves the eDP pixel clock at twice the rate (one pixel per clock) and `clk_set_rate()` skipped the write, so the panel stayed black. |
+| `2650-media-iris-reload-the-firmware-after-hibernation-restore` | Hibernation: the video codec reloads its firmware on the next open instead of failing until reboot. |
+| `2651-reset-gpio-keep-the-reset-gpio-device-across-a-rebind-of-the-GPIO-provider` | The shared reset line of the two speaker amplifiers could not be bound again after the LPASS pin controller was rebound (ADSP restart, audio reload); the sound card then never came back. |
+| `2652-pinctrl-qcom-spmi-gpio-restore-the-pads-after-hibernation` | Hibernation: restores PMIC GPIO pads Linux configured (the first USB-C retimer's supplies are switched by them). |
+| `2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation` | Hibernation: programs the PMIC interrupt types again and re-enables the SPMI arbiter for unmasked (wakeup) interrupts after a restore; without it the power key can't wake a later s2idle. |
+| `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | Hibernation: restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
 
 ## Device tree
 

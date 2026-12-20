@@ -42,12 +42,14 @@ All of this was tested on the unit above.
 | Wi-Fi (WCN7850) | works |
 | Bluetooth | works |
 | Webcam (OV05C10) + libcamera tuning | works |
+| IR camera (HM1092) | partly: streams raw 10-bit mono with working controls; no IR illuminator yet, so it sees nothing indoors |
 | GPU: Mesa/Adreno, Vulkan, OpenCL | works |
 | Video decode/encode (Iris) | works |
 | NPU / CDSP (FastRPC) at EL1 | works |
 | Suspend (s2idle) | works |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
+| Keyboard backlight (F11 levels, idle auto-off) | works (EC-driven) |
 | Thermal throttling | works |
 | USB-C, USB-A, USB Ethernet | works |
 | Keyboard, touchpad, lid | works |
@@ -111,6 +113,11 @@ nix copy --no-check-sigs --to ssh-ng://user@device /nix/store/…
 The cross-built kernel has a different store path than the native one;
 everything else in the system is the same. Pure evaluation always builds
 natively.
+
+For repeated kernel builds (patch work), `SNAPDRAGON_CCACHE=1` with `--impure`
+compiles through ccache. The builder needs `/var/cache/ccache` (group `nixbld`,
+writable) in nix's `extra-sandbox-paths`. After the first run, a rebuild with a
+changed patch takes about 5 minutes instead of 20.
 
 ## Optional vendor firmware
 

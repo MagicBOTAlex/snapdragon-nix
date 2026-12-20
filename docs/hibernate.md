@@ -6,54 +6,63 @@ area and the resume location (`swapDevices`, `boot.resumeDevice`, and
 
 ## What works
 
-Verified on 2026-12-04: 5 consecutive hibernate/restore cycles in one
-session on the installed system, Plasma running.
+Verified 2026-12-05 on `nixos-botsnap` gen 79-82, each item checked after a
+real restore (same `boot_id`, camera on the screen):
 
 - Image write, power-off, resume through the initrd, restored session,
-  repeatedly in the same session.
-- The graphical session and the GPU, NVMe, USB, display, input.
-- Wi-Fi and Bluetooth (incl. BLE scanning) come back.
-- The hardware watchdog keeps running.
+  repeatedly in one session.
+- Display: the desktop at 120 Hz (the interface's frame counter, not only the
+  clock framework's view), no underruns.
+- Sound card and speakers' amplifiers back; the microphone records.
+- NPU (CDSP/FastRPC), battery/charger readings (ADSP).
+- Wi-Fi and Bluetooth (BLE scan), camera (picture taken), hardware video
+  decode (bit-exact against software).
+- GPU, NVMe, USB, input, the hardware watchdog.
+- Suspend (s2idle) afterwards in the same session, woken by the power button,
+  with the same devices checked again.
 
-## What doesn't (until the next reboot)
+## What doesn't
 
-- Audio, battery/charger readings, the NPU. The ADSP/CDSP are reset by the
-  cold boot in between and restarting them after a restore times out, so their
-  users are detached before hibernating.
-- Power-off at the end of the image write is a reset (PSCI SYSTEM_OFF): the
-  laptop boots again right away and resumes. EFI one-shot boot variables don't
-  survive it.
+- The power-off at the end of the image write is a reset (PSCI SYSTEM_OFF):
+  the laptop boots again right away and resumes. EFI one-shot boot variables
+  don't survive it.
+- Rebooting from a restored session can hang in shutdown.
 
 ## Why it needs extra parts
 
 Between writing the image and restoring it the machine cold-boots; the boot
-kernel (initrd) loads the image and jumps into it. Hardware and firmware state
-the restored kernel relies on is gone or different:
+kernel (initrd) loads the image and jumps into it. Every piece of hardware or
+firmware state the restored kernel set up once and still believes in is gone
+or different. The pattern of almost every fix below: something is written only
+at probe, or skipped because the value "did not change".
 
 | Problem | Fix |
 |---|---|
-| The image signature stays in the NVMe write cache and the reset at power-off loses it: next boot says "Image not found" | patch 2639 flushes the disk after writing the signature |
-| The watchdog keeps running (or is armed differently by the boot kernel) and nobody pings it as expected: reset during the image write or ~30 s after the restore | patch 2640 stops it while frozen and reprograms/stops it on restore |
-| GICv3 LPI property/pending tables are allocated at a different address each boot; firmware locks PROPBASER/PENDBASER to the boot kernel's tables, so MSIs (NVMe, PCIe) are lost after restore at random | fixed reserved region `linux,gic-lpi-tables` at 0x8fff00000 (`dts/aspire14-gic-lpi.dtsi`, patch 2638) |
-| ITS mappings (device/collection/event tables) are gone | patch 2636 replays MAPC/MAPD/MAPTI on restore; 2637 pre-allocates msi-map device-table pages |
-| GPU: zap shader and GMU RSC/PDC setup are done once and lost ("GMU firmware initialization timed out") | patch 2641 redoes them after a restore |
-| Adreno freeze times out (-EBUSY) with the compositor rendering | pre-hook switches to VT 2, post-hook switches back |
-| TLMM pin configuration lost for pins the boot kernel didn't use | patch 2633 saves/restores TLMM |
-| GENI UART (Bluetooth) firmware/FIFO setup lost | patch 2634 redoes the port setup |
-| q6dsp clock NULL drvdata oops | patch 2631 |
-| Wi-Fi PCIe host unclocked if the boot kernel didn't probe it → NoC stall | initrd loads `pwrseq_qcom_wcn` + `pci_pwrctrl_pwrseq` and waits (≤5 s) for 1c08000.pcie before resuming |
-| Clock-controller PLL setup happens at probe only | videocc/camcc are loaded in the initrd so the boot kernel redoes it |
+| The image signature stays in the NVMe write cache and the reset at power-off loses it: "Image not found" | 2639 flushes the disk after the signature |
+| Watchdog keeps counting / boot kernel's state: reset ~30 s after a restore | 2640 |
+| GICv3 LPI tables at a different address every boot; MSIs (NVMe, PCIe) lost | fixed region `linux,gic-lpi-tables` (`dts/aspire14-gic-lpi.dtsi`, 2638); 2636/2637 replay the ITS state |
+| GIC distributor SPI enables/config are the firmware's | 2642 saves and restores them |
+| GPU: zap shader and GMU RSC/PDC setup are one-time | 2641 |
+| Display black: firmware leaves the eDP pixel clock at 319.49 MHz (1 pixel/clock); the restored kernel wants 159.745 MHz and `clk_set_rate()` skips the write because the cached rate matches; the interface runs at 240 Hz and underruns | 2649 reprograms the DP clock generators on the next prepare after a restore |
+| TLMM pins lost | 2633 |
+| PMIC GPIO pads lost (first USB-C retimer unpowered: "failed to set orientation: -6") | 2652 |
+| PMIC interrupt types lost; the SPMI arbiter no longer forwards wakeup interrupts (power key), so a later s2idle can't be woken | 2653 programs the types again and re-enables the arbiter for unmasked interrupts |
+| PDC (wake-up interrupt routing) lost | 2654 |
+| IPCC/CPUCP mailbox signals off | 2635 |
+| GENI UART (Bluetooth) setup lost | 2634 |
+| DSPs: SMEM/SMP2P are rebuilt by the firmware, so a DSP's "ready" never arrives | pre-hook unbinds smp2p-adsp/cdsp (the remoteprocs go with them), post-hook binds them again; the remoteprocs re-probe and boot |
+| LPASS registers need the ADSP's clocks: stopping the ADSP with audio loaded resets the SoC | pre-hook unloads the whole audio stack first, post-hook reloads it |
+| Audio stack not reloadable: IRQ domain leak, stale IRQ mapping, runtime PM left on, speaker reset line not rebindable, 5 s unmap timeouts | 2643, 2644, 2646, 2651, 2648 |
+| Video codec firmware gone ("failed to resume") | 2650 reloads it on the next open |
 | Wi-Fi/BT firmware gone | pre-hook unloads ath12k/hci_uart, post-hook reloads |
-| Video codec (iris) "failed to resume" | pre-hook unbinds it, post-hook rebinds |
-| LPASS registers inaccessible with the ADSP dead → SoC reset | pre-hook unbinds the audio stack |
+| Wi-Fi PCIe host unclocked if the boot kernel didn't probe it (NoC stall) | initrd loads `pwrseq_qcom_wcn` + `pci_pwrctrl_pwrseq` and waits (≤5 s) for 1c08000.pcie |
+| Clock-controller PLL setup happens at probe only | videocc/camcc are force-loaded in the initrd |
+| Adreno freeze times out (-EBUSY) with the compositor rendering | pre-hook switches to VT 2, post-hook back |
 | PMIC temp-alarm interrupt storm | pre-hook unbinds spmi-temp-alarm, post-hook rebinds |
-| DSP users block for 10–20 s per request | pre-hook stops npu-load, unbinds FastRPC and battmgr |
-| coresight runtime PM floods clock warnings during the hibernate | `coresight` cannot load (`install coresight false`; a blacklist alone is bypassed by dependencies) |
+| coresight runtime PM floods clock warnings | `install coresight false` |
 
 The hooks are `hibernate-pre.service` / `hibernate-post.service` (the journal
-shows what each step did). Audio codec drivers without an unbind attribute are
-skipped; their parents (SoundWire masters, sound card) are unbound instead. The pre-hook takes about 25 s, most of it waiting
-for the audio stack to let go.
+shows what each step did). The pre-hook takes about 5 s.
 
 ## Checking a cycle
 
@@ -61,12 +70,16 @@ A cycle only counts if the session survived: compare
 `/proc/sys/kernel/random/boot_id` before and after. A machine that is simply
 up again may have cold-booted (that is what a lost image looks like).
 
-`journalctl -b -u hibernate-pre -u hibernate-post -u systemd-hibernate`.
-"PM: Image restored successfully" is a debug message (`pm_debug_messages`).
-Signs of trouble: `PM: Image not found` in the boot after a hibernate,
-`nvme … completion polled` (LPIs lost), `Timeout waiting for GPU to suspend`
-(freeze aborted, nothing written), `GMU firmware initialization timed out`.
+Two ways to split a problem:
 
-For kernel messages across the whole cycle use netconsole on the USB Ethernet
-adapter, with the interface set to unmanaged in NetworkManager (it takes
-managed interfaces down when sleep starts).
+- `echo test_resume > /sys/power/disk` restores the image without a cold boot.
+  If that works and a real cycle doesn't, the cause is state the cold boot
+  changed, not the restore path.
+- Trust hardware counters over framework caches: `clk_summary` prints cached
+  rates; the display bug only showed in the interface's frame counter
+  (`lab/tools/laptop/intffps.py`).
+
+The bench tooling (`lab/tools/bench`: `bench hib`, `bench sleep`, `bench check`)
+runs a cycle with netconsole, camera frames and a device check. For kernel
+messages across a cycle use netconsole on the USB Ethernet adapter with the
+interface unmanaged in NetworkManager.

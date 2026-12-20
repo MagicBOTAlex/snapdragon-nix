@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# README demo, filmed by the desk camera (run on the desktop):
+#   hib-video OUTDIR
+# reboot -> desktop -> System Monitor opened -> hibernate -> image written, power cycle ->
+# restore -> System Monitor still open. Then a ~30 s timelapse (mp4 + animated webp).
+# Phase times (seconds into the recording) go to OUTDIR/phases.txt.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); B="$HERE/bench"
+D=${1:?outdir}; mkdir -p "$D"
+LAPTOP=${LAPTOP:-botsnap@192.168.50.84}; IP=${LAPTOP#*@}; CAM=${CAM:-/dev/video0}
+FF=${FFMPEG:-$(command -v ffmpeg || echo "nix shell nixpkgs#ffmpeg-headless -c ffmpeg")}
+FP=${FFPROBE:-$(command -v ffprobe || echo "nix shell nixpkgs#ffmpeg-headless -c ffprobe")}
+ssh_() { ssh -o ConnectTimeout=4 -o BatchMode=yes "$LAPTOP" "$@"; }
+
+: > "$D/phases.txt"; rm -f "$D/rec.mkv"
+setsid $FF -loglevel error -f v4l2 -input_format mjpeg -framerate 10 -video_size 1920x1080 \
+  -i "$CAM" -c copy -t 1500 "$D/rec.mkv" </dev/null >"$D/ffmpeg.log" 2>&1 &
+REC=$!; T0=$(date +%s.%N); sleep 3
+ph() { printf '%.1f %s\n' "$(echo "$(date +%s.%N) - $T0" | bc)" "$1" | tee -a "$D/phases.txt"; }
+
+ph "reboot"; "$B" reboot >/dev/null; ph "desktop up"
+sleep 10
+ph "open System Monitor"
+ssh_ 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --quiet --unit=taskmgr-demo plasma-systemmonitor'
+sleep 15
+B1=$(ssh_ cat /proc/sys/kernel/random/boot_id)
+ph "hibernate"; ssh_ 'sudo systemd-run --quiet --on-active=1 systemctl hibernate'
+# the image write ends in a reset (or a real power-off): wait for the gap in ping, then the return
+gone=0; t=$(date +%s)
+while [ $(( $(date +%s) - t )) -lt 300 ]; do
+  if ping -c1 -W1 "$IP" >/dev/null 2>&1; then [ $gone = 1 ] && break
+  else [ $gone = 0 ] && ph "image written, power cycle"; gone=1; fi
+  sleep 1
+done
+[ $gone = 1 ] || { ph "no power cycle seen"; }
+for i in $(seq 60); do ping -c1 -W1 "$IP" >/dev/null 2>&1 && break; sleep 1; done
+ping -c1 -W2 "$IP" >/dev/null 2>&1 || { ph "powered off -> power button"; "$B" power press >/dev/null; }
+"$B" up
+B2=$(ssh_ cat /proc/sys/kernel/random/boot_id); ph "restored"
+sleep 4; ssh_ 'sudo loginctl unlock-sessions'; ph "unlocked"
+sleep 20
+echo "System Monitor processes: $(ssh_ pgrep -c plasma-systemmo)" | tee -a "$D/phases.txt"
+[ "$B1" = "$B2" ] && echo "RESTORED same boot ($B1)" | tee -a "$D/phases.txt" \
+                  || echo "FRESH BOOT ($B1 vs $B2)" | tee -a "$D/phases.txt"
+ph "end"; kill -INT $REC; wait $REC 2>/dev/null
+
+# ~30 s timelapse
+dur=$($FP -v error -show_entries format=duration -of csv=p=0 "$D/rec.mkv")
+speed=$(echo "$dur / 30" | bc -l)
+$FF -loglevel error -y -i "$D/rec.mkv" -an -vf "setpts=PTS/$speed,fps=24,scale=960:-2" \
+  -c:v libx264 -preset slow -crf 30 -pix_fmt yuv420p -movflags +faststart "$D/hibernate-demo.mp4"
+$FF -loglevel error -y -i "$D/rec.mkv" -an -vf "setpts=PTS/$speed,fps=10,scale=640:-2" \
+  -c:v libwebp -quality 55 -compression_level 6 -loop 0 "$D/hibernate-demo.webp"
+ls -la "$D"/hibernate-demo.*
