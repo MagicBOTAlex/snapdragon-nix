@@ -21,6 +21,33 @@ or tested on hardware. [V] = verified (read on the laptop, in source, or in the 
   [V]) archives records to **`/var/lib/systemd/pstore/`**. The DT has no wake alarm on the RTC, so
   **`rtcwake` couldn't work** then (since 2026-12-06 `rtc-cntp` provides rtc1 with an alarm, see below). The remote test wakes the laptop with Wi-Fi WoWLAN instead.
 
+## Update 2026-12-07 (EL2, hardware): WoL is not verified
+
+EL2 s2idle itself now works (final EL2 DTB with `x1-el2-sleep.dtbo`; ADSP
+attach-only, CDSP disabled): `systemctl suspend` produced a clean
+`PM: suspend entry (s2idle)` / `PM: suspend exit` and resumed with the same
+boot id.
+
+Wake-on-LAN did **not** wake it:
+
+- Ethernet `enu2` (`00:e0:4c:68:00:6d`): `ethtool -s enu2 wol g` plus a magic
+  packet to `192.168.50.255`/`255.255.255.255` UDP 9 the 7 sent from the
+  coordinator produced nothing. The laptop was woken by a **400 ms power-button
+  press** (servo).
+- The bench helper `bench sleep` enables WoL but **does not send the magic
+  packet**; its "woken by Wake-on-LAN" comment is wrong.
+- **Wi-Fi WoWLAN** (`ath12k`, `iw phy phy0 wowlan enable magic-packet`) was
+  **not** exercised. Treat it as unverified until a real test succeeds.
+
+So do not build a remote s2idle test on WoL. Use the power button (servo), a
+timed wake (`rtcwake -d rtc1 -m freeze -s N`), or fix the Wi-Fi WoWLAN path first.
+
+Later on 2026-12-07 [V]: the timed wake works at EL2 too. `rtc-cntp` uses the EL2
+virtual timer (CNTHV) there, because KVM owns the EL1 timers; `rtcwake -d rtc1
+-m freeze -s 40` woke s2idle by itself after 40 s, and suspend-then-hibernate
+works at EL2 (four cycles). Hibernation and the EL1/EL2 choice: `docs/hibernate.md`,
+`docs/el2.md`.
+
 ## What changed
 
 | File | Change |

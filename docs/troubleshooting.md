@@ -56,6 +56,10 @@ manager, which implements the ACPI Time-and-Alarm device over pmic_glink.
 - Timed wake from s2idle: use the EL1 physical timer (CNTP, PPI 14 / GIC 30). TrustZone carries
   its deadline into the always-on wake timer during CPU suspend, so an `rtc` device on top of it
   wakes s2idle (`rtcwake -m freeze`, alarmtimer, suspend-then-hibernate).
+- At EL2 the EL1 timers belong to KVM (`kvm guest ptimer/vtimer` in `/proc/interrupts`) and the
+  kernel's tick is the EL2 physical timer. `rtc-cntp` uses the EL2 virtual timer (CNTHV, PPI 12)
+  there, which TrustZone also takes into the wake deadline. dmesg says which one:
+  `wake alarm on CNTHV, EL2 virtual timer`.
 - Wake from poweroff or hibernate: the ADSP's ACPI time-and-alarm timers over pmic_glink (AC
   timer on the charger, DC timer on battery).
   - **Never set a timer to 0.** That sets a sticky retention flag.
@@ -68,6 +72,8 @@ manager, which implements the ACPI Time-and-Alarm device over pmic_glink.
 ## Suspend-then-hibernate does nothing, or never hibernates
 
 - "Sleep verb ... not supported": no alarm-capable RTC (load `rtc-cntp`; check that rtc1 has `wakealarm`).
+  `busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspendThenHibernate`
+  answers `na` without one. An older `rtc-cntp` refused to load at EL2.
 - It suspends but comes back after a second and stays up: an early wake counts as a manual wake.
   `cat /sys/power/pm_wakeup_irq`, then look that IRQ up in `/proc/interrupts`. Example: PDC 50
   `dp_hs_phy_irq` was the SD card reader's USB controller.
@@ -82,6 +88,16 @@ manager, which implements the ACPI Time-and-Alarm device over pmic_glink.
 firmware state set once at probe, which the cold boot between image write and restore resets.
 - First split with `echo test_resume > /sys/power/disk` (restore without a cold boot).
 - Trust hardware counters over framework caches.
+- The boot after a hibernate came up fresh and dmesg says `Hibernate image saved at EL2, this boot
+  runs at EL1: not restoring it` (or the reverse): the other entry of the generation was booted.
+  The image is discarded on purpose (patch 2673); see `docs/el2.md`.
+- No sound after a restore, `pactl` shows only "Dummy Output" or "Connection failure: Protocol
+  error": PipeWire did not take the card back. `hibernate-post` handles it; by hand, delete
+  `alsa_card.*=off` from `~/.local/state/wireplumber/default-profile` and
+  `systemctl --user restart pipewire pipewire-pulse wireplumber`.
+- At EL2, every NVMe command times out after a restore and ext4 aborts its journal: the PCIe
+  SMMU was not reprogrammed (patch 2670 missing). A restore that keeps coming back on every
+  power cycle: patch 2671 missing.
 
 ## Unclocked or unpowered register access = silent reset
 
