@@ -243,7 +243,9 @@ the sleep steps: a USB wake ends s2idle early.
       bench sh 'journalctl -b -p err --no-pager | tail -40'
     If it passes, make M the default before any hibernate test: the image must be
     restored by the same kernel, and the boot after a hibernate uses the default entry.
-      bench root 'bootctl set-default nixos-generation-M.conf'
+    Clear the EFI override rather than pinning M: loader.conf already names M (deploy),
+    and a pinned LoaderEntryDefault would outlive every later deploy.
+      bench root 'bootctl set-default ""'
  3. One hibernate cycle:
       bench hib update-hib                                  # RESTORED (same session) + check
  4. One suspend-then-hibernate cycle (no bench subcommand; HibernateDelaySec of the host):
@@ -259,6 +261,8 @@ the sleep steps: a USB wake ends s2idle early.
       for i in $(seq 120); do ping -c1 -W1 192.168.50.218 >/dev/null && echo BACK && break; sleep 1; done
       bench power press; bench up boot; bench check
  If a step fails: bench root 'bootctl set-default nixos-generation-N.conf'; bench reboot.
+ That pins N in an EFI variable; once a fixed generation is deployed, clear it again
+ with bench root 'bootctl set-default ""' (as in step 2).
 EOF
 }
 
