@@ -18,6 +18,7 @@ let
     "sbsa-gwdt"
     "qcom-camss"
     "qcom-audio"
+    "msm"
     "leds-lm3644"
     "rtc-cntp"
     "ov05c10"

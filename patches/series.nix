@@ -39,11 +39,16 @@
   ];
 
   kernel = [
+    # The msm display and GPU patches (2621, 2626, 2630, 2655, 2624, and 2641
+    # with the hibernation fixes) only touch drivers/gpu/drm/msm, which is a
+    # module, so they are built into the msm replacement module (pkgs/msm),
+    # not the kernel. 2649 also fixes the DP clocks for msm, but it changes
+    # the clock core (clk-rcg2.c), which is built in, so it stays in the kernel.
     {
       name = "drm-msm-dp-edp-bpp";
       file = ./2621-drm-msm-dp-recompute-the-eDP-bpp-once-the-link-caps-are-known.patch;
       group = "display";
-      where = "kernel";
+      where = "module:msm";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "eDP was driven at 6 bpc after boot, before the link caps were read.";
@@ -52,7 +57,7 @@
       name = "drm-msm-dpu-runtime-vtotal-vrr";
       file = ./2626-drm-msm-dpu-runtime-vtotal-vrr-prototype.patch;
       group = "display";
-      where = "kernel";
+      where = "module:msm";
       upstream = "local";
       dropWhen = "msm gets runtime VRR in the kernel source";
       why = "Runtime interface vtotal update, driven by the CRTC VRR_ENABLED property.";
@@ -61,7 +66,7 @@
       name = "drm-msm-dpu-lm-split-clk";
       file = ./2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer.patch;
       group = "display";
-      where = "kernel";
+      where = "module:msm";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "Core clock per layer mixer: the 2-mixer eDP mode runs the MDP at 172 MHz, not 325.";
@@ -143,7 +148,7 @@
       name = "drm-msm-dp-force-hpd";
       file = ./2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd.patch;
       group = "experimental";
-      where = "kernel";
+      where = "module:msm";
       upstream = "local";
       dropWhen = "HDMI output works without it";
       why = "EXPERIMENT: <DP connector>/force_hpd in debugfs, to train the HDMI bridge with no monitor.";
@@ -152,7 +157,7 @@
       name = "drm-msm-dp-edp-vrr-capable";
       file = ./2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range.patch;
       group = "display";
-      where = "kernel";
+      where = "module:msm";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "The connector advertises the panel's 30-120 Hz range (vrr_capable).";
@@ -292,7 +297,9 @@
         why = "A userspace-started watchdog resets the machine about 30 s after a restore.";
       }
       {
+        # msm is a module, so this goes to the msm replacement module.
         stem = "2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore";
+        where = "module:msm";
         why = "The GPU does not work after a restore (zap shader, GMU RSC/PDC).";
       }
       {
