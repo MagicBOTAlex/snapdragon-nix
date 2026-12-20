@@ -352,6 +352,10 @@
         why = "The PDC wake-up interrupt configuration is lost after a restore.";
       }
       {
+        stem = "2670-iommu-arm-smmu-v3-program-the-SMMU-again-after-hibernation-restore";
+        why = "EL2: the PCIe SMMU keeps the boot kernel's tables after a restore, so every NVMe command times out.";
+      }
+      {
         stem = "2660-input-pm8941-pwrkey-skip-release-only-glitch";
         where = "module:pm8941-pwrkey";
         group = "input";

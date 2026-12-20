@@ -1,0 +1,165 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] iommu/arm-smmu-v3: program the SMMU again after hibernation restore
+
+arm-smmu-v3 has no PM callbacks. Between writing a hibernation image and
+restoring it the machine is power cycled, and the boot kernel that loads
+the image probes the SMMU and points it at its own stream table and
+command queue, memory the image then overwrites. The restored kernel never
+writes the registers again, so its devices do DMA through an SMMU that
+uses garbage tables, and its commands go to a queue the SMMU does not read.
+
+On the Acer Aspire 14 AI (X1P42100) booted at EL2 the PCIe SMMU (Gunyah
+owns it at EL1) translates the NVMe controller: after a restore every
+command times out, ext4 aborts its journal and the session is lost.
+
+Program the SMMU again (device reset, without requesting the interrupts a
+second time) in a restore_early callback, when the command queue
+registers do not match the kernel's own state. The queue is idle at that
+point and the hardware consumer index is not ours, so restart it at our
+producer index.
+
+Earlier phases do not work on X1: the PCIe SMMU has no clocks or power
+domain of its own and runs on the PCIe controllers' votes, which are back
+only after their noirq resume. From a syscore or restore_noirq callback
+the SMMU reads as all zeros and the reset times out.
+
+Wired interrupts only; SMMU MSIs would need their messages written again.
+
+---
+--- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
++++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
+@@ -4756,7 +4756,7 @@
+ 	}
+ }
+ 
+-static int arm_smmu_setup_irqs(struct arm_smmu_device *smmu)
++static int arm_smmu_setup_irqs(struct arm_smmu_device *smmu, bool request)
+ {
+ 	int ret, irq;
+ 	u32 irqen_flags = IRQ_CTRL_EVTQ_IRQEN | IRQ_CTRL_GERROR_IRQEN;
+@@ -4769,6 +4769,13 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * When the hardware is programmed again after a hibernation restore
++	 * the handlers are still registered; only IRQ_CTRL has to be set.
++	 */
++	if (!request)
++		goto enable;
++
+ 	irq = smmu->combined_irq;
+ 	if (irq) {
+ 		/*
+@@ -4785,6 +4792,7 @@
+ 	} else
+ 		arm_smmu_setup_unique_irqs(smmu);
+ 
++enable:
+ 	if (smmu->features & ARM_SMMU_FEAT_PRI)
+ 		irqen_flags |= IRQ_CTRL_PRIQ_IRQEN;
+ 
+@@ -4841,7 +4849,7 @@
+ 	writel_relaxed(reg, smmu->base + ARM_SMMU_STRTAB_BASE_CFG);
+ }
+ 
+-static int arm_smmu_device_reset(struct arm_smmu_device *smmu)
++static int arm_smmu_device_reset(struct arm_smmu_device *smmu, bool restore)
+ {
+ 	int ret;
+ 	u32 reg, enables;
+@@ -4943,7 +4951,7 @@
+ 		}
+ 	}
+ 
+-	ret = arm_smmu_setup_irqs(smmu);
++	ret = arm_smmu_setup_irqs(smmu, !restore);
+ 	if (ret) {
+ 		dev_err(smmu->dev, "failed to setup irqs\n");
+ 		return ret;
+@@ -5507,6 +5515,62 @@
+ 	return ERR_PTR(ret);
+ }
+ 
++/*
++ * Hibernation: between writing the image and restoring it the machine is
++ * power cycled, and the boot kernel that loads the image programs the SMMU
++ * with its own stream table and queues, memory the image then overwrites.
++ * The restored kernel would keep doing DMA through an SMMU that points at
++ * the boot kernel's tables and command queue: on X1 at EL2 (the PCIe SMMU,
++ * which Gunyah owns at EL1) every NVMe command times out after a restore.
++ *
++ * Program the SMMU again from the restored kernel's tables in the early
++ * restore phase. Not earlier: on X1 the PCIe SMMU has no clocks or power
++ * domain of its own, it runs on the PCIe controllers' votes, which come
++ * back in their noirq resume (in syscore or noirq it reads as all zeros and
++ * the reset times out). Not later: the devices behind it start DMA in the
++ * normal restore phase.
++ *
++ * Only act when the command queue registers do not match this kernel's.
++ * The queue is idle here and the hardware consumer index is not ours, so
++ * restart it at our producer index. Wired interrupts only; SMMU MSIs would
++ * need their messages written again.
++ */
++static int arm_smmu_restore_early(struct device *dev)
++{
++	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
++	struct arm_smmu_ll_queue *llq = &smmu->cmdq.q.llq;
++	u32 prod = llq->prod & ~CMDQ_PROD_OWNED_FLAG;
++	u64 base = readq_relaxed(smmu->base + ARM_SMMU_CMDQ_BASE);
++	u32 cr0 = readl_relaxed(smmu->base + ARM_SMMU_CR0);
++	u32 hwprod = readl_relaxed(smmu->base + ARM_SMMU_CMDQ_PROD);
++	u32 hwcons = readl_relaxed(smmu->base + ARM_SMMU_CMDQ_CONS);
++	u32 mask = Q_WRP(llq, ~0U) | Q_IDX(llq, ~0U);
++	int ret;
++
++	prod &= mask;
++	if (base == smmu->cmdq.q.q_base && (cr0 & CR0_SMMUEN) &&
++	    (hwprod & mask) == prod && (hwcons & mask) == prod &&
++	    !FIELD_GET(CMDQ_CONS_ERR, hwcons))
++		return 0;
++
++	dev_info(dev,
++		 "hardware state lost (cr0 %#x cmdq base %#llx prod %#x cons %#x; ours %#llx prod %#x), programming it again\n",
++		 cr0, base, hwprod, hwcons, smmu->cmdq.q.q_base, prod);
++
++	llq->prod = prod;
++	llq->cons = prod;
++	atomic_set(&smmu->cmdq.owner_prod, prod);
++
++	ret = arm_smmu_device_reset(smmu, true);
++	if (ret)
++		dev_err(dev, "programming the SMMU again failed: %d\n", ret);
++	return ret;
++}
++
++static const struct dev_pm_ops arm_smmu_pm_ops = {
++	.restore_early = arm_smmu_restore_early,
++};
++
+ static int arm_smmu_device_probe(struct platform_device *pdev)
+ {
+ 	int irq, ret;
+@@ -5594,12 +5658,13 @@
+ 	arm_smmu_rmr_install_bypass_ste(smmu);
+ 
+ 	/* Reset the device */
+-	ret = arm_smmu_device_reset(smmu);
++	ret = arm_smmu_device_reset(smmu, false);
+ 	if (ret) {
+ 		arm_smmu_device_disable(smmu);
+ 		return ret;
+ 	}
+ 
++
+ 	/* Register last so it unwinds first, while the CMDQ is still up. */
+ 	ret = devm_add_action_or_reset(smmu->dev, arm_smmu_disable_action, smmu);
+ 	if (ret)
+@@ -5653,6 +5718,7 @@
+ 		.name			= "arm-smmu-v3",
+ 		.of_match_table		= arm_smmu_of_match,
+ 		.suppress_bind_attrs	= true,
++		.pm			= pm_sleep_ptr(&arm_smmu_pm_ops),
+ 	},
+ 	.probe	= arm_smmu_device_probe,
+ 	.remove = arm_smmu_device_remove,
