@@ -21,6 +21,7 @@ let
     "msm"
     "leds-lm3644"
     "rtc-cntp"
+    "rtc-tad"
     "ov05c10"
     "hm1092"
   ];

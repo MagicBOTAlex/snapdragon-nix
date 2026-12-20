@@ -80,7 +80,12 @@ in
   # suspend-then-hibernate ("Sleep verb ... not supported": no CLOCK_BOOTTIME_ALARM) and rtcwake
   # fails. rtc-cntp (pkgs/rtc-cntp) puts an RTC alarm on the CPU's physical timer, which wakes
   # s2idle; alarmtimer adopts it.
-  boot.kernelModules = [ "rtc-cntp" ];
+  #
+  # Power-on at a set time from poweroff or hibernation: rtc-tad (pkgs/rtc-tad) arms the ADSP
+  # battery manager's time-and-alarm timers over pmic_glink, which survive power-off and switch
+  # the laptop on. It cannot wake s2idle, so it registers after rtc-cntp and alarmtimer keeps
+  # rtc-cntp. Use: rtcwake -d rtc2 -m off|disk -s SECONDS.
+  boot.kernelModules = [ "rtc-cntp" "rtc-tad" ];
   services.udev.extraRules = ''
     ACTION=="bind", SUBSYSTEM=="platform", KERNEL=="a200000.usb", ATTR{power/wakeup}="disabled"
   '';

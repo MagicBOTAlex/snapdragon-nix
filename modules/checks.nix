@@ -32,6 +32,7 @@ let
     "msm"
     "leds-lm3644"
     "rtc-cntp"
+    "rtc-tad"
     "ov05c10"
     "hm1092"
     # patched userspace programs (modules/userspace.nix)
