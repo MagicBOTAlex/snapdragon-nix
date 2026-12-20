@@ -60,7 +60,21 @@ manager, which implements the ACPI Time-and-Alarm device over pmic_glink.
   timer on the charger, DC timer on battery).
   - **Never set a timer to 0.** That sets a sticky retention flag.
   - An AC-timer alarm without the charger: firmware powers the laptop off again.
-- Both have been verified with lab modules (2026-12-06). The drivers are not in this repo yet.
+- The s2idle part is in the repo as `pkgs/rtc-cntp` (rtc1). It is also what makes systemd allow
+  suspend-then-hibernate: without an alarm-capable RTC, logind answers "Sleep verb
+  'suspend-then-hibernate' is not configured or configuration is not supported".
+- The poweroff/hibernate part is verified with a lab module only.
+
+## Suspend-then-hibernate does nothing, or never hibernates
+
+- "Sleep verb ... not supported": no alarm-capable RTC (load `rtc-cntp`; check that rtc1 has `wakealarm`).
+- It suspends but comes back after a second and stays up: an early wake counts as a manual wake.
+  `cat /sys/power/pm_wakeup_irq`, then look that IRQ up in `/proc/interrupts`. Example: PDC 50
+  `dp_hs_phy_irq` was the SD card reader's USB controller.
+- After the resume the ADSP is broken (glink "rcid list", battmgr -110): the hibernate hooks
+  didn't run (`journalctl -b | grep hibernate-pre`).
+- "On battery" checks: the USB-C charger is `qcom-battmgr-usb`. `qcom-battmgr-ac` stays 0 with the
+  USB-C charger plugged in.
 
 ## Hibernate problems
 

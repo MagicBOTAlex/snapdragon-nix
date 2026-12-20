@@ -128,11 +128,14 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   they stay.
 - RTC: the clock works. `rtc-pm8xxx` has no alarm: the DT says `qcom,no-alarm`, and without it
   the SPMI arbiter refuses the alarm interrupt (-EPERM). The alarm belongs to the ADSP.
-  Timed wake works with lab modules (verified 2026-12-06, not in this repo yet):
-  - s2idle: an rtc device on the CPU's EL1 physical timer (CNTP) wakes it, so `rtcwake -m freeze`
-    and alarmtimer work;
-  - poweroff and hibernate: the ADSP's ACPI time-and-alarm timers over pmic_glink power the laptop
-    on (AC timer on the charger, DC timer on battery).
+  - Timed wake from s2idle: `rtc-cntp` (`pkgs/rtc-cntp`, loaded at boot) registers rtc1 with an
+    alarm on the CPU's EL1 physical timer (CNTP), which wakes s2idle. `rtcwake -d rtc1 -m freeze`,
+    alarmtimer and systemd's suspend-then-hibernate use it. Without it, logind reports
+    suspend-then-hibernate as unsupported (no `CLOCK_BOOTTIME_ALARM`).
+  - Power-on from poweroff/hibernate at a set time: the ADSP's ACPI time-and-alarm timers over
+    pmic_glink (AC timer on the charger, DC timer on battery). Verified with a lab module, not in
+    this repo yet. A DC alarm did not fire from hibernate on battery after the pre-hook had stopped
+    the ADSP (open).
 
   Details: `docs/troubleshooting.md`.
 
@@ -153,9 +156,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   watchdog.
 - s2idle in the restored session works too (power-button wake).
 - The final power-off really powers off (since 73f6041), so the laptop stays off until woken.
-- A scheduled wake from hibernate (ADSP time-and-alarm timer, lab module) powered the laptop on and
-  resumed it, and suspend-then-hibernate ran end to end. Open: after one suspend-then-hibernate
-  resume the ADSP glink was broken (see `docs/hibernate.md`).
+- Suspend-then-hibernate works: s2idle, a timed wake after `HibernateDelaySec` (rtc-cntp), the
+  hibernate hooks, the image, power-off, resume. A scheduled power-on from hibernate (ADSP
+  time-and-alarm timer, lab module) worked on the charger.
 
 ## Battery and charging
 

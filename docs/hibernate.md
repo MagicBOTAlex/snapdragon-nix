@@ -28,17 +28,22 @@ real restore (same `boot_id`, camera on the screen):
   switching off `vreg_l3j_0p8` (a QREF supply) at shutdown. Since 73f6041 it
   stays off (PMIC: SHUTDOWN 0x04) until the power button or a wake alarm turns it on.
   See `docs/troubleshooting.md`.
-- Suspend-then-hibernate (2026-12-06, lab wake modules, on battery): s2idle, a CPU-timer wake
-  after `HibernateDelaySec`, image write, power-off, then a scheduled power-on and restore
-  (same `boot_id`). That restore left the ADSP glink broken:
-  - "Unable to insert channel into rcid list";
-  - duplicate `APPS_ADSP_PWR_LMTS_GLINK_PORT`/`PMIC_LOGS_ADSP_APPS` devices;
-  - SCMI timeouts;
-  - "intent request timed out" every ~30 s;
-  - battmgr reads failing with -110.
+- Suspend-then-hibernate works (2026-12-06, stock configuration, two cycles in a row): s2idle,
+  a timed wake after `HibernateDelaySec`, image, power-off, resume with the same `boot_id` and
+  every device back. It needs two pieces:
+  - an alarm-capable RTC for `CLOCK_BOOTTIME_ALARM` (`rtc-cntp`; without it logind calls the verb
+    unsupported);
+  - the device hooks around the hibernate step. Suspend-then-hibernate is one systemd-sleep run, so
+    `hibernate.target` never fires. A system-sleep hook starts `hibernate-pre`/`-post` when
+    `SYSTEMD_SLEEP_ACTION=hibernate`. User sessions are not frozen for it, because unbinding the
+    sound card waits for PipeWire to close its PCMs.
 
-  Three plain hibernate restores before it were clean. It is intermittent, or specific to the
-  battery or to s2idle before the hibernate. Open.
+  Without the hooks the restored kernel kept the running ADSP's glink channels and the
+  firmware-started ADSP opened them again: "Unable to insert channel into rcid list", duplicate
+  rpmsg devices, battmgr -110, hung tasks.
+- Any early s2idle wake ends suspend-then-hibernate (systemd treats it as a manual wake). The SD card
+  reader's USB controller was such a wake source; its wakeup is disabled on driver bind
+  (`nixos/suspend.nix`). If it stays awake, check `/sys/power/pm_wakeup_irq`.
 - After a hibernate power-on the PMIC log shows two firmware hard-reset cycles
   instead of the usual one. It is harmless so far, and unexplained.
 - Rebooting from a restored session can hang in shutdown.

@@ -48,7 +48,9 @@ All of this was tested on the unit above.
 | NPU / CDSP (FastRPC) at EL1 | works |
 | Suspend (s2idle) | works; reaches CX collapse and DDR low power (DRIPS), see `lab/notes/drips-residency.md` |
 | Power off | works since 73f6041 (before that it rebooted, see `docs/troubleshooting.md`) |
-| Timed wake (RTC alarm) | works with lab modules, driver not in this repo yet: s2idle via the CPU timer, poweroff/hibernate via the ADSP's ACPI time-and-alarm timers (`docs/troubleshooting.md`) |
+| Timed wake from s2idle (`rtcwake`, alarm timers) | works: `rtc-cntp` (rtc1) puts the alarm on the CPU's physical timer |
+| Suspend-then-hibernate | works (`snapdragon.hibernate.enable`), see `docs/hibernate.md` |
+| Scheduled power-on from poweroff/hibernate | works with a lab module (ADSP time-and-alarm timers), not in this repo yet |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
 | Keyboard backlight (F11 levels, idle auto-off) | works (EC-driven) |
@@ -56,8 +58,7 @@ All of this was tested on the unit above.
 | USB-C, USB-A, USB Ethernet | works |
 | Keyboard, touchpad, lid | works |
 
-Hibernate (S4) is opt-in, see `docs/hibernate.md`. Suspend-then-hibernate runs end to end with the
-lab wake modules; one resume after it left the ADSP link broken (open, `docs/hibernate.md`). Not supported: the fingerprint
+Hibernate (S4) and suspend-then-hibernate are opt-in, see `docs/hibernate.md`. Not supported: the fingerprint
 reader and TPM have no driver here.
 
 Not working yet:
