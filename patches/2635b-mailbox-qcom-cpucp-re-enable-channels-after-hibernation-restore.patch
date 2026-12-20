@@ -1,0 +1,64 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] mailbox: qcom-cpucp: re-enable channels after hibernation restore
+
+The CPUCP mailbox programs its receive map and channel enables at probe
+and when a channel is started, and the power cycle before a hibernation
+image is restored clears them while the restored kernel believes they are
+still set. SCMI to the CPUCP then times out.
+
+Re-program MAP and the per-channel enables on restore_noirq.
+
+This was the CPUCP half of a combined IPCC/CPUCP patch; the IPCC half is
+2635-mailbox-qcom-ipcc-re-enable-signals-after-hibernation-restore.patch.
+---
+diff -ruN a/drivers/mailbox/qcom-cpucp-mbox.c b/drivers/mailbox/qcom-cpucp-mbox.c
+--- a/drivers/mailbox/qcom-cpucp-mbox.c	2026-12-04 07:04:34.825415435 +0100
++++ b/drivers/mailbox/qcom-cpucp-mbox.c	2026-12-04 07:04:34.835812351 +0100
+@@ -189,9 +189,39 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to create mailbox\n");
+ 
++	platform_set_drvdata(pdev, cpucp);
++
++	return 0;
++}
++
++/*
++ * Hibernation restore: the mailbox was reset by the power cycle before the
++ * image is restored. Re-program the receive map and enable every channel that
++ * has a client (SCMI), as probe and startup() did.
++ */
++static int qcom_cpucp_mbox_restore(struct device *dev)
++{
++	struct qcom_cpucp_mbox *cpucp = dev_get_drvdata(dev);
++	u64 en = 0;
++	int i;
++
++	if (!cpucp)
++		return 0;
++
++	for (i = 0; i < cpucp->mbox.num_chans; i++)
++		if (cpucp->chans[i].cl)
++			en |= BIT_ULL(i);
++
++	writeq(APSS_CPUCP_RX_MBOX_CMD_MASK, cpucp->rx_base + APSS_CPUCP_RX_MBOX_MAP);
++	writeq(en, cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
++
+ 	return 0;
+ }
+ 
++static const struct dev_pm_ops qcom_cpucp_mbox_pm_ops = {
++	.restore_noirq	= qcom_cpucp_mbox_restore,
++};
++
+ static const struct qcom_cpucp_mbox_data qcom_x1e80100_mbox_data = {
+ 	.num_chans = 3,
+ };
+@@ -212,6 +242,7 @@
+ 	.driver = {
+ 		.name = "qcom_cpucp_mbox",
+ 		.of_match_table = qcom_cpucp_mbox_of_match,
++		.pm = pm_sleep_ptr(&qcom_cpucp_mbox_pm_ops),
+ 	},
+ };
+ 

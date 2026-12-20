@@ -254,9 +254,16 @@
         stem = "2634-serial-qcom-geni-redo-port-setup-after-hibernation-restore";
         why = "The GENI UART (Bluetooth) is dead after a restore.";
       }
+      # 2635 was one patch for both mailboxes. It is split by driver because
+      # the IPCC is built in (its half has to be in the kernel) and the CPUCP
+      # mailbox is a module (its half can be a replacement module).
       {
-        stem = "2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore";
-        why = "The IPCC/CPUCP mailbox signals stay off after a restore.";
+        stem = "2635-mailbox-qcom-ipcc-re-enable-signals-after-hibernation-restore";
+        why = "The IPCC mailbox signals stay off after a restore.";
+      }
+      {
+        stem = "2635b-mailbox-qcom-cpucp-re-enable-channels-after-hibernation-restore";
+        why = "The CPUCP mailbox channels stay off after a restore (SCMI times out).";
       }
       {
         stem = "2636-irqchip-gic-v3-its-replay-mappings-on-resume";
