@@ -48,6 +48,22 @@ let
 
   trim = import ./kernel-trim.nix { inherit lib; };
 
+  # Drivers that arm64's defconfig builds in, made modules so that their
+  # patches can move out of the kernel into replacement modules
+  # (./replacement-module.nix) and the stock module stays as the fallback.
+  # Ubuntu's x1e config builds both as modules too. Neither is needed before
+  # the root filesystem is mounted, and udev loads both from their DT nodes:
+  #  - pm8941-pwrkey (power key and resin, patch 2660): nothing in the initrd
+  #    reacts to the power key; logind does, after the module is loaded.
+  #  - sbsa_gwdt (Gunyah's SBSA watchdog, patch 2640): only systemd in stage 2
+  #    arms it (nixos/watchdog.nix, RuntimeWatchdogSec), and it opens
+  #    /dev/watchdog0 when the device appears. The firmware does not leave it
+  #    running at boot, so nothing has to pet it before the module loads.
+  modular = with lib.kernel; {
+    INPUT_PM8941_PWRKEY = module;
+    ARM_SBSA_WATCHDOG = module;
+  };
+
   ccache = builtins.getEnv "SNAPDRAGON_CCACHE" != "";
   ccacheCC =
     let
@@ -86,7 +102,7 @@ upstream.override (old: {
   # Tokor0's drm-msm-dp-write-source-oui (old.kernelPatches) is always applied.
   # The camera sensor drivers (OV05C10, HM1092) are out-of-tree modules
   # (pkgs/ov05c10, pkgs/hm1092), so they need no config options here.
-  structuredExtraConfig = old.structuredExtraConfig // trim;
+  structuredExtraConfig = old.structuredExtraConfig // trim // modular;
 } // lib.optionalAttrs ccache {
   # Faster rebuilds on a builder: compile through ccache. Opt-in and impure
   # (SNAPDRAGON_CCACHE=1 with --impure); the builder needs /var/cache/ccache
