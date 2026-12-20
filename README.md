@@ -12,6 +12,9 @@ downstream flake (for example
 The flake follows the [dendritic pattern](https://github.com/mightyiam/dendritic):
 `flake.nix` only wires inputs and imports every file under `modules/`.
 
+## Disclaimer
+AI made all of this, idk what is happening, but it works!
+
 ## Walkthrough
 
 A 30 s timelapse of one unattended run, filmed on 2026-12-06:
