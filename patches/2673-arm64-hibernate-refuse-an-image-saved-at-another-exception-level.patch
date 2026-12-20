@@ -1,0 +1,51 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] arm64: hibernate: refuse an image saved at another exception level
+
+The restore only checks that the image was written by the same kernel
+build. The same kernel can boot at EL1 under a hypervisor or at EL2 (VHE),
+depending on the boot entry: on the Acer Aspire 14 AI (X1P42100) every
+generation has a Gunyah (EL1) entry and an EL2 entry with one kernel.
+Booting the other entry after a hibernation would jump into an image that
+expects to own a different exception level.
+
+Record in the header whether the kernel ran at EL2 and refuse a mismatch,
+so the boot continues without the image instead.
+
+---
+--- a/arch/arm64/kernel/hibernate.c
++++ b/arch/arm64/kernel/hibernate.c
+@@ -80,6 +80,13 @@
+ 	phys_addr_t	__hyp_stub_vectors;
+ 
+ 	u64		sleep_cpu_mpidr;
++
++	/*
++	 * The kernel ran at EL2 (VHE). The same kernel can boot at EL1 under
++	 * a hypervisor or at EL2, depending on the boot entry; an image only
++	 * restores at the level it was saved at.
++	 */
++	bool		vhe;
+ } resume_hdr;
+ 
+ static inline void arch_hdr_invariants(struct arch_hibernate_hdr_invariants *i)
+@@ -115,6 +122,7 @@
+ 	arch_hdr_invariants(&hdr->invariants);
+ 	hdr->ttbr1_el1		= __pa_symbol(swapper_pg_dir);
+ 	hdr->reenter_kernel	= _cpu_resume;
++	hdr->vhe		= is_kernel_in_hyp_mode();
+ 
+ 	/* We can't use __hyp_get_vectors() because kvm may still be loaded */
+ 	if (el2_reset_needed())
+@@ -147,6 +155,12 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (hdr->vhe != is_kernel_in_hyp_mode()) {
++		pr_crit("Hibernate image saved at %s, this boot runs at %s: not restoring it\n",
++			hdr->vhe ? "EL2" : "EL1", is_kernel_in_hyp_mode() ? "EL2" : "EL1");
++		return -EINVAL;
++	}
++
+ 	sleep_cpu = get_logical_index(hdr->sleep_cpu_mpidr);
+ 	pr_info("Hibernated on CPU %d [mpidr:0x%llx]\n", sleep_cpu,
+ 		hdr->sleep_cpu_mpidr);

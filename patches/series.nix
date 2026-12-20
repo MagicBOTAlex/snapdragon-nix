@@ -365,6 +365,10 @@
         why = "The signature reset at load time could stay in the NVMe cache, so a failed restore came back on every power cycle.";
       }
       {
+        stem = "2673-arm64-hibernate-refuse-an-image-saved-at-another-exception-level";
+        why = "The EL1 and EL2 entries share a kernel; an image could be restored at the other exception level.";
+      }
+      {
         stem = "2660-input-pm8941-pwrkey-skip-release-only-glitch";
         where = "module:pm8941-pwrkey";
         group = "input";
