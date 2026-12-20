@@ -44,6 +44,10 @@
   # them, so a header change must not alter anything a stock module shares
   # with them (a struct or constant both sides use).
   headerDirs ? [ ],
+  # single files outside `dirs` that the driver includes by a relative path
+  # (msm includes ../../../drm_crtc_internal.h, a private header of
+  # drivers/gpu/drm). They are copied and patched like `dirs`, not built.
+  files ? [ ],
   # the .ko files that are installed (base names, without directory)
   kos,
   # CONFIG_x options of the modules, e.g. [ "BATTERY_QCOM_BATTMGR" ]. Each
@@ -62,6 +66,13 @@
   # (globs relative to the source root, e.g. documentation)
   ignoreOutside ? [ "Documentation/*" "MAINTAINERS" ],
   extraNativeBuildInputs ? [ ],
+  # The driver has trace headers with TRACE_INCLUDE_PATH ../../<dir> (msm
+  # does). include/trace/define_trace.h includes the header again by that
+  # path, relative to its own directory in the kernel source, and the dev
+  # output has no driver sources there. With this set, an empty
+  # tree/include/trace goes on the include path, from which ../../<dir>
+  # reaches the copied directory.
+  traceInclude ? false,
   # Also compile once with W=1 -Werror, as a check of the patched code (in-tree
   # code is not always W=1-clean, so off by default). The installed .ko is
   # always built without W=1, see buildPhase.
@@ -97,6 +108,12 @@ let
   # make argument for the patched header copies, see buildPhase
   hdrArg = lib.optionalString (headerDirs != [ ]) " \"NOSTDINC_FLAGS=$nostdinc\"";
   shareDir = "$out/share/replacement-modules";
+  # patchPhase additions for `files`, kept out of the script when it is empty
+  # so the other packages' derivations do not change
+  filesIncl = lib.optionalString (files != [ ]) ''
+    ; for f in ${lib.escapeShellArgs files}; do incl+=(-i "*/$f"); done'';
+  filesKeep = lib.optionalString (files != [ ]) ''
+    ; for c in ${lib.escapeShellArgs files}; do [ "$f" != "$c" ] || keep=0; done'';
   q = lib.escapeShellArg;
 in
 stdenv.mkDerivation {
@@ -119,7 +136,16 @@ stdenv.mkDerivation {
         tar -xf "$src" -C tree --wildcards --strip-components=1 "*/$d/*" || missing="$missing $d"
       fi
     done
-    chmod -R u+w tree
+    ${lib.optionalString (files != [ ]) ''
+      for f in ${lib.escapeShellArgs files}; do
+        mkdir -p "tree/$(dirname "$f")"
+        if [ -d "$src" ]; then
+          cp "$src/$f" "tree/$f" || missing="$missing $f"
+        else
+          tar -xf "$src" -C tree --wildcards --strip-components=1 "*/$f" || missing="$missing $f"
+        fi
+      done
+    ''}chmod -R u+w tree
     runHook postUnpack
   '';
 
@@ -135,7 +161,7 @@ stdenv.mkDerivation {
     failed= skipped=
     fail() { failed="''${failed}$1"$'\n'; echo "replacement module ${name}: $1" >&2; }
     patchName() { basename "$1" | sed 's/^[a-z0-9]\{32\}-//'; }
-    incl=(); for d in ${lib.escapeShellArgs copyDirs}; do incl+=(-i "*/$d/*"); done
+    incl=(); for d in ${lib.escapeShellArgs copyDirs}; do incl+=(-i "*/$d/*"); done${filesIncl}
     [ -z "$missing" ] || fail "not in the kernel source:$missing"
 
     ${lib.optionalString (modulePatches == [ ]) ''
@@ -156,14 +182,14 @@ stdenv.mkDerivation {
       echo "module patch: $p"
       outside=$(lsdiff --strip=1 "$p" | while read -r f; do
         keep=1
-        for d in ${lib.escapeShellArgs copyDirs}; do case "$f" in "$d"/*) keep=0 ;; esac; done
+        for d in ${lib.escapeShellArgs copyDirs}; do case "$f" in "$d"/*) keep=0 ;; esac; done${filesKeep}
         for g in ${lib.escapeShellArgs ignoreOutside}; do case "$f" in $g) keep=0 ;; esac; done
         [ $keep = 0 ] || echo "$f"
       done)
-      [ -z "$outside" ] || fail "$(patchName "$p") also changes $(echo $outside), outside ${toString copyDirs}"
+      [ -z "$outside" ] || fail "$(patchName "$p") also changes $(echo $outside), outside ${toString (copyDirs ++ files)}"
       filterdiff "''${incl[@]}" "$p" > hunk.patch
       if [ ! -s hunk.patch ]; then
-        fail "$(patchName "$p") has no hunk in ${toString copyDirs}"
+        fail "$(patchName "$p") has no hunk in ${toString (copyDirs ++ files)}"
         continue
       fi
       patch -p1 -d tree --forward --batch --no-backup-if-mismatch < hunk.patch \
@@ -218,8 +244,11 @@ stdenv.mkDerivation {
     # -Wno-missing-include-dirs: the jglathe tree adds -I ubuntu/include,
     # which the dev output lacks. -fmacro-prefix-map: __FILE__ of a kernel
     # header is then include/..., as in the stock module, instead of the
-    # dev output's store path.
-    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/="${lib.optionalString (headerDirs != [ ]) ''
+    # dev output's store path. -fmacro-prefix-map=./= : kbuild puts the
+    # module's directory on the include path as ./<dir> (ccflags -I $(src)
+    # in msm), so __FILE__ of a header found there would read ./<dir>/...
+    # instead of <dir>/... as in the stock module (WARN_ON in msm_kms.h).
+    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/= -fmacro-prefix-map=./="${lib.optionalString (headerDirs != [ ]) ''
 
       # The patched header copies (headerDirs) must come before the kernel's
       # include/. kbuild puts NOSTDINC_FLAGS ahead of LINUXINCLUDE in every
@@ -227,7 +256,12 @@ stdenv.mkDerivation {
       # Makefile's value (only -nostdinc), so -nostdinc is passed again.
       # -fmacro-prefix-map keeps __FILE__ of such a header include/... too.
       nostdinc="-nostdinc -I$PWD/tree/include"
-      kcflags="$kcflags -fmacro-prefix-map=$PWD/tree/="''}
+      kcflags="$kcflags -fmacro-prefix-map=$PWD/tree/="''}${lib.optionalString traceInclude ''
+
+      # See traceInclude. The prefix map makes __FILE__ of such a header
+      # include/trace/../../<dir>/..., as in the stock build.
+      mkdir -p tree/include/trace
+      kcflags="$kcflags -I$PWD/tree/include/trace${lib.optionalString (headerDirs == [ ]) " -fmacro-prefix-map=$PWD/tree/="}"''}
     if [ -z "$failed$skipped" ]; then
       ${lib.optionalString w1 ''
         # W=1 is only a check. It also defines KBUILD_EXTRA_WARN1 and adds
