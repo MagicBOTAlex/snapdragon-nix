@@ -37,6 +37,13 @@
   name,
   # in-tree directories to copy, relative to the source root
   dirs,
+  # header directories under include/ that patches change (e.g.
+  # "include/uapi/sound"). They are copied and patched like `dirs` but not
+  # built, and the copy's include/ goes first on the include path, so the
+  # modules see the patched headers. Only the modules of this package see
+  # them, so a header change must not alter anything a stock module shares
+  # with them (a struct or constant both sides use).
+  headerDirs ? [ ],
   # the .ko files that are installed (base names, without directory)
   kos,
   # CONFIG_x options of the modules, e.g. [ "BATTERY_QCOM_BATTMGR" ]. Each
@@ -86,6 +93,9 @@ let
     map (p: p.patch) (builtins.filter (p: (p.patch or null) != null) kernel.kernelPatches)
   );
   ver = kernel.modDirVersion;
+  copyDirs = dirs ++ headerDirs;
+  # make argument for the patched header copies, see buildPhase
+  hdrArg = lib.optionalString (headerDirs != [ ]) " \"NOSTDINC_FLAGS=$nostdinc\"";
   shareDir = "$out/share/replacement-modules";
   q = lib.escapeShellArg;
 in
@@ -101,7 +111,7 @@ stdenv.mkDerivation {
     # A directory that a kernel bump moved away is a fallback case too
     # (reported by patchPhase), not a build failure.
     missing=
-    for d in ${lib.escapeShellArgs dirs}; do
+    for d in ${lib.escapeShellArgs copyDirs}; do
       mkdir -p "tree/$(dirname "$d")"
       if [ -d "$src" ]; then
         cp -r "$src/$d" "tree/$d" || missing="$missing $d"
@@ -125,7 +135,7 @@ stdenv.mkDerivation {
     failed= skipped=
     fail() { failed="''${failed}$1"$'\n'; echo "replacement module ${name}: $1" >&2; }
     patchName() { basename "$1" | sed 's/^[a-z0-9]\{32\}-//'; }
-    incl=(); for d in ${lib.escapeShellArgs dirs}; do incl+=(-i "*/$d/*"); done
+    incl=(); for d in ${lib.escapeShellArgs copyDirs}; do incl+=(-i "*/$d/*"); done
     [ -z "$missing" ] || fail "not in the kernel source:$missing"
 
     ${lib.optionalString (modulePatches == [ ]) ''
@@ -146,14 +156,14 @@ stdenv.mkDerivation {
       echo "module patch: $p"
       outside=$(lsdiff --strip=1 "$p" | while read -r f; do
         keep=1
-        for d in ${lib.escapeShellArgs dirs}; do case "$f" in "$d"/*) keep=0 ;; esac; done
+        for d in ${lib.escapeShellArgs copyDirs}; do case "$f" in "$d"/*) keep=0 ;; esac; done
         for g in ${lib.escapeShellArgs ignoreOutside}; do case "$f" in $g) keep=0 ;; esac; done
         [ $keep = 0 ] || echo "$f"
       done)
-      [ -z "$outside" ] || fail "$(patchName "$p") also changes $(echo $outside), outside ${toString dirs}"
+      [ -z "$outside" ] || fail "$(patchName "$p") also changes $(echo $outside), outside ${toString copyDirs}"
       filterdiff "''${incl[@]}" "$p" > hunk.patch
       if [ ! -s hunk.patch ]; then
-        fail "$(patchName "$p") has no hunk in ${toString dirs}"
+        fail "$(patchName "$p") has no hunk in ${toString copyDirs}"
         continue
       fi
       patch -p1 -d tree --forward --batch --no-backup-if-mismatch < hunk.patch \
@@ -209,17 +219,25 @@ stdenv.mkDerivation {
     # which the dev output lacks. -fmacro-prefix-map: __FILE__ of a kernel
     # header is then include/..., as in the stock module, instead of the
     # dev output's store path.
-    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/="
+    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/="${lib.optionalString (headerDirs != [ ]) ''
+
+      # The patched header copies (headerDirs) must come before the kernel's
+      # include/. kbuild puts NOSTDINC_FLAGS ahead of LINUXINCLUDE in every
+      # compile, and a make variable on the command line replaces the top
+      # Makefile's value (only -nostdinc), so -nostdinc is passed again.
+      # -fmacro-prefix-map keeps __FILE__ of such a header include/... too.
+      nostdinc="-nostdinc -I$PWD/tree/include"
+      kcflags="$kcflags -fmacro-prefix-map=$PWD/tree/="''}
     if [ -z "$failed$skipped" ]; then
       ${lib.optionalString w1 ''
         # W=1 is only a check. It also defines KBUILD_EXTRA_WARN1 and adds
         # flags that change code generation slightly (stack slot order in
         # qcom-iris), so the objects are thrown away and built again the
         # way the kernel built the stock module.
-        make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" KCFLAGS="$kcflags" W=1 modules
-        make $kmake M="$PWD/tree" clean
+        make -j$NIX_BUILD_CORES $kmake${hdrArg} M="$PWD/tree" KCFLAGS="$kcflags" W=1 modules
+        make $kmake${hdrArg} M="$PWD/tree" clean
       ''}
-      make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" KCFLAGS="$kcflags" modules
+      make -j$NIX_BUILD_CORES $kmake${hdrArg} M="$PWD/tree" KCFLAGS="$kcflags" modules
     fi
     runHook postBuild
   '';
