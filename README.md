@@ -128,6 +128,25 @@ between devices is slower than either pure mode.
 Gemma 4 26B-A4B (QAT Q4_0, 14.4 GB, MoE with 3.8 B active parameters) on the CPU only, 8 threads:
 156 t/s prompt (pp512), 29 t/s generate (tg128). Details: `lab/notes/test-gemma4-26b.md`.
 
+### Qwen4-35B-A3B with llama.cpp (2026-12-07)
+
+Qwen4-35B-A3B (MoE, 3 B active parameters) in two Unsloth GGUFs sized like Strata's packs:
+UD-IQ2_XXS (11.9 GB, like Compact) and UD-Q4_K_S (22.7 GB, like Balanced), each plus the
+model's 11.5 GB per-layer embedding table. Strata itself has no CPU, Adreno or Hexagon backend.
+`llama-bench` pp512 / tg128, tokens per second, mean of 3 runs. Qwen4 needs llama.cpp 1.1.1 or
+newer. Details: `lab/notes/test-qwen4-35b.md`.
+
+| Backend | IQ2_XXS prompt | IQ2_XXS generate | Q4_K_S prompt | Q4_K_S generate |
+|---|---:|---:|---:|---:|
+| CPU, 8 Oryon cores (nixpkgs llama.cpp, i8mm build) | 25.0 | 15.5 | **57.9** | 15.5 |
+| CPU, 8 Oryon cores (Qualcomm toolchain build) | 38.6 | **20.0** | 52.7 | **18.7** |
+| GPU, Adreno X1-45 (Vulkan, turnip) | 25.8 | 5.5 | does not fit | does not fit |
+| NPU, Hexagon HTP0 (4 of 41 layers, the rest on the CPU) | **39.9** | 18.9 | does not fit | does not fit |
+
+The CPU is the way to run it: about 15–20 t/s generating at either size. The NPU can map only
+about 1 GB of weights (8 layers already fail with `fastrpc_mmap`), so it adds nothing for a model
+this size. The Vulkan build copies all weights into RAM, which does not fit for the 22.7 GB file.
+
 ## Layout
 
 ```
