@@ -48,6 +48,28 @@ real restore (same `boot_id`, camera on the screen):
   instead of the usual one. It is harmless so far, and unexplained.
 - Rebooting from a restored session can hang in shutdown.
 
+## At EL2 (the el2 boot entry)
+
+Verified 2026-12-07 on the `el2` specialisation (gen 175, ADSP attach-only,
+CDSP disabled): two real cycles in one session (power-off, cold boot through
+slbounce, restore with the same `boot_id`), then s2idle in the restored
+session, woken by the power button. Afterwards: NVMe/ext4 without errors,
+KVM, display, Wi-Fi, Bluetooth controller, sound card and microphone,
+battery, video decode bit-exact. The NPU is off at EL2 anyway.
+
+At EL2 Linux owns hardware that Gunyah owns at EL1, so it needs more:
+
+| Problem | Fix |
+|---|---|
+| The PCIe SMMU (`15400000`, enabled by `x1-el2.dtso`) has no PM callbacks; after a restore it still uses the boot kernel's stream table and command queue: every NVMe command times out, ext4 aborts its journal | 2670 reprograms it in `restore_early`. Not earlier: it runs on the PCIe controllers' clock votes and reads as zeros before their noirq resume |
+| A broken restore came back on every power cycle: the boot kernel's signature reset stayed in the NVMe cache | 2671 writes it with FUA (useful at EL1 too) |
+| The APSS watchdog (`qcom_wdt`, 32 s maximum) is restarted at thaw and bit while the image was written and read back | `hibernate-pre` stops systemd's runtime watchdog, `hibernate-post` re-arms it |
+| Video firmware reload after a restore: -EEXIST on the old IOMMU mapping (no TZ at EL2) | 2672 |
+| The ADSP comes back `attached`, not `running` | `hibernate-post` accepts both |
+
+The resume has to go through an EL2 entry of the **same** generation (the
+image's kernel). The arm64 code refuses an image from another kernel build.
+
 ## Why it needs extra parts
 
 Between writing the image and restoring it the machine cold-boots; the boot
