@@ -26,8 +26,8 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - DMIC capture (deck array and the lid pair).
 - A high-pass/limiter sink protects the speakers, and an echo-cancel + noise
   suppression virtual source is offered for calls.
-- DSP speaker protection with V/I feedback (boot entry `spk-protect`,
-  `nixos/speaker-vi.nix`), ported from
+- DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`: in the normal system
+  with `aspire.speakerVi.asDefault`, else the `spk-protect` boot entry), ported from
   [x1e-speakers](https://github.com/justririll/x1e-speakers) by Kirill Mitrofanov
   (patches 2661-2667, the V/I service and DT overlay; credits in
   `nixos/speaker-vi/CREDITS`). SP and SP_VI run with the Acer calibration, the WSA884x

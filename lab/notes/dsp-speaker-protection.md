@@ -1,8 +1,10 @@
 # DSP speaker protection with V/I feedback (2026-12-05, gen 94-96)
 
 ## Result
-The ADSP's AudioReach speaker protection runs on the Acer with live V/I feedback, in the
-**`spk-protect` boot entry** (`nixos/speaker-vi.nix`):
+The ADSP's AudioReach speaker protection runs on the Acer with live V/I feedback
+(`nixos/speaker-vi.nix`). Since gen 97 it is in botsnap's normal system
+(`aspire.speakerVi.asDefault = true` in the host config); without that option it is the
+`spk-protect` boot entry:
 - SP RX (`0x070010E2`) in the WSA speaker graph, SP_VI (`0x070010E3`) on the WSA884x V/I
   sense stream (`WSA_CODEC_DMA_TX_0`, MultiMedia5 capture = `hw:0,4`, S32_LE 2 ch 48 kHz,
   V in the high 16 bits, I in the low 16), control link SP_VI -> SP (intent `0x08001204`).
@@ -10,7 +12,7 @@ The ADSP's AudioReach speaker protection runs on the Acer with live V/I feedback
   expected (thermal-target tests below); `spkr-vi-feedback` follows PipeWire stream starts and
   stops, and mutes the speakers if V/I data goes missing.
 - The kernel volume caps (WSA RX digital <= 81, PA <= 6) and the userspace high-pass/limiter
-  stay in both entries. The normal boot entry is unchanged (Romulus topology, no VI link).
+  stay. Hosts without the calibrated topology keep the Romulus topology and no VI link.
 
 ## Credit
 This is a port of **x1e-speakers** by Kirill Mitrofanov
@@ -60,13 +62,12 @@ coils are seen slightly warmer than they are, the safe side).
 | thermal target 40 C, rescaled + per-unit R0 | both 0 dB |
 | normal topology (90 C) | 0 dB, steady |
 | `spkr-vi-feedback` under PipeWire, 5 plays + idle restarts | V/I started with every stream, stopped at idle, no warnings |
-| boot of `spk-protect` | service waits for the card (~11 s), warm-up done |
+| boot of `spk-protect` (gen 95) and of the normal system (gen 97) | service waits for the card (~11 s), warm-up done, V/I follows playback |
 
 Every run: amplifiers Attached, ADSP running, no APM/SoundWire errors.
 Tools: `lab/tools/laptop/vi-silent-check.sh`, `lab/tools/laptop/vi-lowvol-check.sh`.
 
 ## Not done / open
-- `spk-protect` is a separate boot entry, not the default.
 - Loud or long tests (music at the caps, heating to the real target) were not run. With the
   kernel caps the real output stays well below the level the SP model assumes (the ACDB RX
   amp gain is 9.66 V at 0 dBFS, Windows' gain staging), so SP attenuates early rather than late.

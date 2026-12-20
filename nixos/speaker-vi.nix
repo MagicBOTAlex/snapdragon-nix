@@ -86,10 +86,66 @@ let
     [ "$(grep -c "WSA_AIF_VI Mixer WSA_SPKR_VI_[12]' 1\|MultiMedia5 Mixer WSA_CODEC_DMA_TX_0' 1" $a)" = 3 ]
   '';
   ucmViDir = "${ucmVi}/share/alsa/ucm2";
+
+  spConfig = {
+    hardware.firmware = [ spTopology ];
+
+    hardware.deviceTree.overlays = [{
+      name = "acer-a14-wsa-vi";
+      filter = "x1p42100-acer-aspire-14-ai.dtb";
+      dtsFile = ./speaker-vi/x1p42100-acer-aspire-14-ai-wsa-vi.dtso;
+    }];
+
+    systemd.services.spkr-vi-feedback = {
+      description = "WSA speaker protection V/I feedback";
+      wantedBy = lib.mkIf cfg.autoStart [ "multi-user.target" ];
+      after = [ "sound.target" "sys-kernel-debug.mount" ];
+      # The sound card appears ~11 s after boot; the script exits until then and is
+      # restarted every 2 s, which must not hit the default 5-starts-in-10-s limit.
+      startLimitIntervalSec = 0;
+      path = with pkgs; [ alsa-utils coreutils gnugrep gnused gawk util-linux pulseaudio ];
+      environment = {
+        CARD_ID = "X1E80100ACERAsp";
+        PCM_DEV = "4";    # MultiMedia5 capture (checked in spTopology)
+        SPK_PCM = "1";    # MultiMedia2 = UCM Speaker PlaybackPCM hw:${CardId},1
+        WARMUP = if cfg.warmUp then "1" else "0";
+        RESTART_PLAYBACK = if cfg.restartPlayback then "1" else "0";
+      };
+      serviceConfig = {
+        # sh (bash in POSIX mode), as upstream runs it.
+        ExecStart = "${pkgs.bash}/bin/sh ${./speaker-vi/spkr-vi-feedback.sh}";
+        Restart = "always";
+        RestartSec = 2;
+        StateDirectory = "spkr-vi-feedback";
+      };
+    };
+
+    environment.systemPackages = [ spkrTemp ];
+
+    environment.sessionVariables.ALSA_CONFIG_UCM2 = lib.mkIf (cfg.ucmViRoutes && !cfg.asDefault) (lib.mkForce ucmViDir);
+    systemd.user.services.pipewire.environment.ALSA_CONFIG_UCM2 = lib.mkIf (cfg.ucmViRoutes && !cfg.asDefault) (lib.mkForce ucmViDir);
+    systemd.user.services.wireplumber.environment.ALSA_CONFIG_UCM2 = lib.mkIf (cfg.ucmViRoutes && !cfg.asDefault) (lib.mkForce ucmViDir);
+
+    # The gain caps stay: refuse upstream's "Windows gain" options in this entry.
+    assertions = [{
+      assertion = !(lib.hasInfix "pa_dre_gain=1" config.boot.extraModprobeConfig
+        || lib.hasInfix "speaker_protection=1" config.boot.extraModprobeConfig);
+      message = "spk-protect keeps the kernel speaker gain caps; do not set pa_dre_gain/speaker_protection.";
+    }];
+  };
 in
 {
   options.aspire.speakerVi = {
     enable = lib.mkEnableOption "the spk-protect specialisation (DSP speaker protection with V/I feedback)";
+
+    asDefault = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Put the speaker protection into the normal system instead of a separate
+        "spk-protect" boot entry. Set it per host: the topology is calibrated per unit.
+      '';
+    };
 
     topology = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
@@ -151,59 +207,19 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    warnings = lib.optional (!haveTplg)
-      "aspire.speakerVi: no SP/SP_VI topology (${toString tplgSrc}); the spk-protect boot entry is not built.";
-
-    specialisation = lib.mkIf haveTplg {
-      spk-protect.configuration = {
-        system.nixos.tags = [ "spk-protect" ];
-
-        hardware.firmware = [ spTopology ];
-
-        hardware.deviceTree.overlays = [{
-          name = "acer-a14-wsa-vi";
-          filter = "x1p42100-acer-aspire-14-ai.dtb";
-          dtsFile = ./speaker-vi/x1p42100-acer-aspire-14-ai-wsa-vi.dtso;
-        }];
-
-        systemd.services.spkr-vi-feedback = {
-          description = "WSA speaker protection V/I feedback";
-          wantedBy = lib.mkIf cfg.autoStart [ "multi-user.target" ];
-          after = [ "sound.target" "sys-kernel-debug.mount" ];
-          # The sound card appears ~11 s after boot; the script exits until then and is
-          # restarted every 2 s, which must not hit the default 5-starts-in-10-s limit.
-          startLimitIntervalSec = 0;
-          path = with pkgs; [ alsa-utils coreutils gnugrep gnused gawk util-linux pulseaudio ];
-          environment = {
-            CARD_ID = "X1E80100ACERAsp";
-            PCM_DEV = "4";    # MultiMedia5 capture (checked in spTopology)
-            SPK_PCM = "1";    # MultiMedia2 = UCM Speaker PlaybackPCM hw:${CardId},1
-            WARMUP = if cfg.warmUp then "1" else "0";
-            RESTART_PLAYBACK = if cfg.restartPlayback then "1" else "0";
-          };
-          serviceConfig = {
-            # sh (bash in POSIX mode), as upstream runs it.
-            ExecStart = "${pkgs.bash}/bin/sh ${./speaker-vi/spkr-vi-feedback.sh}";
-            Restart = "always";
-            RestartSec = 2;
-            StateDirectory = "spkr-vi-feedback";
-          };
-        };
-
-        environment.systemPackages = [ spkrTemp ];
-
-        environment.sessionVariables.ALSA_CONFIG_UCM2 = lib.mkIf cfg.ucmViRoutes (lib.mkForce ucmViDir);
-        systemd.user.services.pipewire.environment.ALSA_CONFIG_UCM2 = lib.mkIf cfg.ucmViRoutes (lib.mkForce ucmViDir);
-        systemd.user.services.wireplumber.environment.ALSA_CONFIG_UCM2 = lib.mkIf cfg.ucmViRoutes (lib.mkForce ucmViDir);
-
-        # The gain caps stay: refuse upstream's "Windows gain" options in this entry.
-        assertions = [{
-          assertion = !(lib.hasInfix "pa_dre_gain=1" config.boot.extraModprobeConfig
-            || lib.hasInfix "speaker_protection=1" config.boot.extraModprobeConfig);
-          message = "spk-protect keeps the kernel speaker gain caps; do not set pa_dre_gain/speaker_protection.";
-        }];
-      };
-    };
-  };
+  config = lib.mkIf cfg.enable (lib.mkMerge [
+    {
+      warnings = lib.optional (!haveTplg)
+        "aspire.speakerVi: no SP/SP_VI topology (${toString tplgSrc}); speaker protection with V/I feedback is not built.";
+      assertions = [{
+        assertion = !(cfg.asDefault && cfg.ucmViRoutes);
+        message = "aspire.speakerVi.ucmViRoutes only works in the spk-protect specialisation (asDefault = false).";
+      }];
+    }
+    # In the normal system (asDefault), or as the "spk-protect" boot entry.
+    (lib.mkIf (haveTplg && cfg.asDefault) spConfig)
+    (lib.mkIf (haveTplg && !cfg.asDefault) {
+      specialisation.spk-protect.configuration = spConfig // { system.nixos.tags = [ "spk-protect" ]; };
+    })
+  ]);
 }
