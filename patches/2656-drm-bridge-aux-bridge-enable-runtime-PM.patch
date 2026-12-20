@@ -1,0 +1,43 @@
+From: BOTSnap <botsnap@localhost>
+Subject: [PATCH] drm/bridge: aux-bridge: enable runtime PM
+
+drm_aux_bridge_register() gives the auxiliary device its parent's OF node,
+so auxiliary_bus_probe() attaches it to the parent's power domain
+(PD_FLAG_ATTACH_POWER_ON). The device has no runtime PM, which genpd
+treats as always active, so the domain can never power off: on the
+X1P42100 every gcc_usb_N_phy_gdsc of the QMP combo PHYs stayed on even
+with the PHY runtime-suspended.
+
+The aux bridge only forwards bridge calls and never touches hardware.
+Enable runtime PM so it sits suspended and the domain follows its PHY.
+
+---
+diff -ruN a/drivers/gpu/drm/bridge/aux-bridge.c b/drivers/gpu/drm/bridge/aux-bridge.c
+--- a/drivers/gpu/drm/bridge/aux-bridge.c
++++ b/drivers/gpu/drm/bridge/aux-bridge.c
+@@ -8,6 +8,7 @@
+ #include <linux/export.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/pm_runtime.h>
+ 
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_bridge.h>
+@@ -115,6 +116,17 @@
+ 				const struct auxiliary_device_id *id)
+ {
+ 	struct drm_aux_bridge_data *data;
++	int ret;
++
++	/*
++	 * The aux device shares the parent's OF node, so the auxiliary bus
++	 * attaches it to the parent's power domain. It never touches hardware;
++	 * with runtime PM enabled it stays suspended and no longer keeps the
++	 * domain powered after the parent has suspended.
++	 */
++	ret = devm_pm_runtime_enable(&auxdev->dev);
++	if (ret)
++		return ret;
+ 
+ 	data = devm_drm_bridge_alloc(&auxdev->dev, struct drm_aux_bridge_data,
+ 				     bridge, &drm_aux_bridge_funcs);

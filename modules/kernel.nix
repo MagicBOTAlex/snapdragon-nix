@@ -122,6 +122,12 @@ let
         patch = ../patches/2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;
       }
       {
+        # USB PHY power domains could never power off: the aux bridge child sat in
+        # them without runtime PM.
+        name = "drm-bridge-aux-bridge-runtime-pm";
+        patch = ../patches/2656-drm-bridge-aux-bridge-enable-runtime-PM.patch;
+      }
+      {
         # IR camera as plain V4L2 Y10: CSID unpacks, S_FMT follows the pipeline.
         name = "media-qcom-camss-y10-unpacked";
         patch = ../patches/2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline.patch;

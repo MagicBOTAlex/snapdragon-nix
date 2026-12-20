@@ -337,6 +337,10 @@ in
     # plug-in (a USB Ethernet adapter on a400000 was never enumerated).
     SUBSYSTEM=="platform", KERNEL=="a200000.usb", ATTR{power/control}="auto"
     SUBSYSTEM=="platform", DEVPATH=="*/a200000.usb/xhci-hcd.*", ATTR{power/control}="auto"
+    # QMP combo PHYs: the driver forbids runtime PM by default. A PHY its
+    # controller holds (USB-C ports, host mode) stays active anyway; the unused
+    # third one (fdf000) suspends and, with patch 2656, its GDSC powers off.
+    SUBSYSTEM=="platform", DRIVER=="qcom-qmp-combo-phy", ATTR{power/control}="auto"
   '';
   boot.kernelModules = [ "cdc_acm" "system_heap" ];  # system_heap: webcam SoftISP, below
 
