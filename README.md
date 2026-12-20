@@ -1,6 +1,6 @@
 # snapdragon-nix
 
-Linux platform support for the **Qualcomm Snapdragon X1P42100** ("Purwa"),
+Linux platform support for the **Qualcomm Snapdragon X X1-26-100** (the X1P42100 "Purwa" die),
 as found in the **Acer Aspire 14 AI** (A14-11M) and its 16" sibling.
 
 This flake provides the kernel patches, device tree, firmware wiring,
@@ -22,7 +22,7 @@ As the machine reports itself:
 | | |
 |---|---|
 | Model | Acer Aspire A14-11M (`Aspire 14 AI`, board `Tiguan_SX1`, BIOS V1.11) |
-| SoC | Qualcomm Snapdragon X X1-26-100 (X1P42100, "Purwa"), 8 cores |
+| SoC | Qualcomm Snapdragon X X1-26-100: 8 Oryon cores up to 2.97 GHz, X1P42100 "Purwa" die (Linux `qcom,x1p42100`; the same die is sold as Snapdragon X Plus X1P-42-100 with higher clocks) |
 | Memory | 32 GB |
 | Storage | 1 TB NVMe (WD PC SN5000S) |
 | Display | 14" 1920×1200 IPS, 120 Hz, panel CSW MNE007QS3-A |
