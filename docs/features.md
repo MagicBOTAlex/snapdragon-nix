@@ -145,7 +145,7 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - Plain `systemctl poweroff` stays off. The PMIC logs reset type SHUTDOWN 0x04.
 - Until 73f6041 it rebooted instead: Linux switched off `vreg_l3j_0p8`, which also feeds the QREF
   reference clocks, during `device_shutdown()`, and the SoC reset. The same bug made a spurious
-  power-key press look like a reboot. `dts/aspire14-qref-supply.dtsi` keeps the rail on. Story and
+  power-key press look like a reboot. `dts/aspire14-qref-supply.dtso` keeps the rail on. Story and
   method: `docs/troubleshooting.md`.
 
 ## Hibernate

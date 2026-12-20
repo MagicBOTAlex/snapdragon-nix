@@ -49,11 +49,11 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | `audio-vi` | 2661-2667 | DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`); the speakers fall back to the plain limiter sink. |
 | `experimental` | 2655 | The `force_hpd` debugfs file for HDMI bring-up. Nothing in normal use. |
 | `pinctrl` | 2622 | Reading `pinmux-pins` in debugfs oopses again. |
-| `camera` | 2560, 2562, 2561, 2563 | Front camera (OV05C10), IR camera (HM1092) and the CAMSS support for this SoC. The `VIDEO_OV05C10` and `VIDEO_HM1092` config options are dropped with them. |
+| `camera` | 2561, 2563 | Both cameras: the CAMSS support for this SoC and the IR camera's Y10 path. The out-of-tree sensor drivers (`ov05c10`, `hm1092`) are left out with the group, since they are of no use without it. |
 | `usb-pm` | 2656 | The USB PHY power domains never power off, which costs idle power. |
 | `battery` | 2570, 2571 | The charge limit cannot be turned off again and the `capacity` attribute is missing. The out-of-tree `qcom-battmgr` (2572) is left out too, so the stock driver loads: the battery's model name has a control character, udev drops its events, and upower's charge limit match no longer applies. |
 | `hibernate` | 2631, 2633-2654 | Hibernation restore (see `docs/hibernate.md`): display, GPU, video codec, Bluetooth UART, interrupts and wake-up are broken after a restore, a userspace watchdog resets the machine about 30 s after it, and the audio stack cannot be reloaded, which `nixos/hibernate.nix` relies on. 2631 also fixes a NULL dereference when the ADSP restarts. |
-| `input` | 2660 | The Fn key's glitch on the power-key line turns into a power-key press and powers the machine off. `dts/aspire14-pwrkey-quirk.dtsi` sets the property this patch reads. |
+| `input` | 2660 | The Fn key's glitch on the power-key line turns into a power-key press and powers the machine off. `dts/aspire14-pwrkey-quirk.dtso` sets the property this patch reads. |
 | `dts` | none in the kernel | The device-tree patches are built in `modules/dtb.nix` (below) and are not switchable. 2510 and 2511 are listed in `series.nix` for reference only. |
 | `diagnostic` | none in the kernel | 2627 and 2628 are hibernation diagnostics, kept for later debugging and not applied. |
 
@@ -77,8 +77,6 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | `2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd` | experimental | **Experiment:** `<DP connector>/force_hpd` in debugfs runs the HPD plug/unplug path by hand (HDMI bring-up without a cable event). |
 | `2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range` | display | Publishes connector `vrr_capable` from the panel's 30–120 Hz EDID range so userspace can enable it. |
 | `2622-pinctrl-qcom-msm-bound-check-the-group-selector` | pinctrl | Bound-checks the pin group selector; reading `pinmux-pins` oopsed without it. |
-| `2560-media-i2c-Add-OV05C10-camera-sensor-driver` | camera | Front camera sensor driver (Pratap Nirujogi). |
-| `2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver` | camera | IR camera sensor driver (v5 by Ramshouriesh R); local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
 | `2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS` | camera | CAMSS resources for this SoC (Wenmeng Liu). |
 | `2656-drm-bridge-aux-bridge-enable-runtime-PM` | usb-pm | The aux bridge (child of the QMP combo PHYs and Type-C muxes) sat in the PHY's power domain without runtime PM, so the GDSC never powered off. |
 | `2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline` | camera | CSID 680 unpacks RAW10 to 16-bit `Y10` on the RDI path; the video node adopts the routed size/format on S_FMT, so plain V4L2/OpenCV users work. |
@@ -90,7 +88,7 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | `2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore` | hibernate | Re-enables the IPCC/CPUCP mailbox signals after a restore. |
 | `2636-irqchip-gic-v3-its-replay-mappings-on-resume` | hibernate | Replays the ITS device/collection/event mappings after a restore. |
 | `2637-irqchip-gic-v3-its-preallocate-msi-map-device-tables` | hibernate | Allocates the ITS level-2 device-table pages for all msi-map devices at init. |
-| `2638-irqchip-gic-v3-its-fixed-region-for-LPI-tables` | hibernate | Puts the LPI property/pending tables in a fixed reserved region, so the boot kernel and the restored kernel use the same addresses. Needs `dts/aspire14-gic-lpi.dtsi`. |
+| `2638-irqchip-gic-v3-its-fixed-region-for-LPI-tables` | hibernate | Puts the LPI property/pending tables in a fixed reserved region, so the boot kernel and the restored kernel use the same addresses. Needs `dts/aspire14-gic-lpi.dtso`. |
 | `2639-PM-hibernate-flush-disk-cache-after-writing-the-image` | hibernate | Flushes the disk cache after the image signature is written. |
 | `2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore` | hibernate | Stops a userspace-started watchdog while the system is frozen and reprograms (or stops) it after a restore. Without it the machine resets about 30 s after a restore. |
 | `2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore` | hibernate | Reloads the zap shader and redoes the GMU RSC/PDC setup after a restore, so the GPU works again. |
@@ -106,6 +104,20 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | `2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation` | hibernate | Programs the PMIC interrupt types again and re-enables the SPMI arbiter for unmasked (wakeup) interrupts after a restore; without it the power key can't wake a later s2idle. |
 | `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | hibernate | Restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
 | `2660-input-pm8941-pwrkey-skip-release-only-glitch` | input | Ignores release-only power-key events on boards that set `qcom,no-synthetic-press`; the Fn key's glitch on KPDPWR was turned into a power-key press. |
+
+### Camera sensor drivers, out of tree
+
+The two sensor drivers used to be kernel patches 2560 and 2562. They are
+built as out-of-tree modules now (`kernel/out-of-tree.nix`, installed under
+`lib/modules/<version>/extra`), so they need no kernel rebuild and are not
+rebased with the series. The module names and DT compatibles are the same, so
+udev still autoloads them. Each `default.nix` keeps the patch's authors and
+the list of local changes, and the DT binding sits next to the source.
+
+| Module | Source | Compatible | What it is |
+|---|---|---|---|
+| `ov05c10` | `pkgs/ov05c10` | `ovti,ov05c10` | Front camera sensor driver: AMD's v4 (Pratap Nirujogi, Venkata Narendra Kumar Gutta, Bin Du) with device-tree support added here. |
+| `hm1092` | `pkgs/hm1092` | `himax,hm1092` | IR camera sensor driver: v5 by Ramshouriesh R; local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
 
 ### In `patches/` but not in the kernel build
 
@@ -134,24 +146,42 @@ switchable. Applied in this order:
 | `2514-…-Enable-Iris` | Video codec with the Purwa firmware. |
 | `2516-…-Enable-the-front-camera` | OV05C10 on CCI1/CSIPHY4. |
 
-The fragments are then appended to `x1p42100-acer-aspire-14-ai.dts`:
+The board DTS stays exactly what these patches produce. The Aspire 14
+add-ons in `dts/` are device-tree overlays, compiled on their own and applied
+to the compiled board DTB with `fdtoverlay`, in this order:
+
+| Overlay | What it does |
+|---|---|
+| `dts/aspire14-cpu-thermal.dtso` | CPU passive cooling at 84 °C, hot at 100 °C. |
+| `dts/aspire14-camera.dtso` | Front camera orientation. |
+| `dts/aspire14-ec.dtso` | Embedded controller at i2c5 0x70, IRQ gpio 66. |
+| `dts/aspire14-ramoops.dtso` | pstore/ramoops region. |
+| `dts/aspire14-dmic.dtso` | Lid microphone pair pins and power. |
+| `dts/aspire14-battery.dtso` | PMIC SDAM cells for the charge limit. |
+| `dts/aspire14-gic-lpi.dtso` | Reserved 1 MiB region for the GIC LPI tables (hibernation, patch 2638). |
+| `dts/aspire14-ir-cam.dtso` | IR camera (HM1092) and its LM3644 illuminator. |
+| `dts/aspire14-pwrkey-quirk.dtso` | `qcom,no-synthetic-press` on the power key (patch 2660). |
+| `dts/aspire14-qref-supply.dtso` | Keeps the LDO that also feeds the QREF reference clocks on, so poweroff does not reboot. |
+
+Each overlay is a separate file that targets labels or paths of the board
+tree, so a kernel bump only breaks the overlays whose targets changed, and
+`fdtoverlay` names them. They are compiled with `-@`, so their labels stay
+available to later overlays (the NixOS `hardware.deviceTree.overlays`, for
+example the speaker V/I one).
+
+One fragment is still appended to `x1p42100-acer-aspire-14-ai.dts` before it is
+compiled, because it deletes properties and an overlay cannot:
 
 | Fragment | What it does |
 |---|---|
-| `dts/aspire14-cpu-thermal.dtsi` | CPU passive cooling at 84 °C, hot at 100 °C. |
-| `dts/aspire14-camera.dtsi` | Front camera orientation. |
-| `dts/aspire14-ec.dtsi` | Embedded controller at i2c5 0x70, IRQ gpio 66. |
-| `dts/aspire14-ramoops.dtsi` | pstore/ramoops region. |
-| `dts/aspire14-dmic.dtsi` | Lid microphone pair pins and power. |
-| `dts/aspire14-battery.dtsi` | PMIC SDAM cells for the charge limit. |
 | `dts/aspire14-lid-nowake.dtsi` | Lid switch reports state but is not a wake source. |
-| `dts/aspire14-gic-lpi.dtsi` | Reserved 1 MiB region for the GIC LPI tables (hibernation, patch 2638). |
-| `dts/aspire14-ir-cam.dtsi` | IR camera (HM1092) and its LM3644 illuminator. |
-| `dts/aspire14-pwrkey-quirk.dtsi` | `qcom,no-synthetic-press` on the power key (patch 2660). |
-| `dts/aspire14-qref-supply.dtsi` | Keeps the LDO that also feeds the QREF reference clocks on, so poweroff does not reboot. |
 
-The tree's `x1p-sleep.dtso` overlay (jglathe/linux_ms_dev_kit#102) is then
-applied to both board DTBs.
+When the overlays replaced the appended fragments, the new DTB was checked
+against the old one: the same nodes and properties with the same values, and
+every phandle pointing at the same node. Only the phandle numbers differ.
+
+The tree's `x1p-sleep.dtso` overlay (jglathe/linux_ms_dev_kit#102) is
+applied last, to both board DTBs.
 
 ## Userspace
 

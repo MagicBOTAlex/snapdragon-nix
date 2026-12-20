@@ -17,7 +17,7 @@ reference clocks; upstream `purwa-iot-som.dtsi` and `x1-asus-vivobook-s15.dtsi` 
 `vdda-qref*`/`refgen2` supply. With QREF unpowered the SoC hung and reset before PSCI SYSTEM_OFF
 ran, with no oops.
 
-**Fix.** `dts/aspire14-qref-supply.dtsi` (`regulator-always-on`, commit 73f6041). Afterwards
+**Fix.** `dts/aspire14-qref-supply.dtso` (`regulator-always-on`, commit 73f6041). Afterwards
 plain poweroff stays off, and the PMIC logs reset type `SHUTDOWN (0x04)`.
 
 **How it was found** (reuse for any "dies during shutdown" problem):

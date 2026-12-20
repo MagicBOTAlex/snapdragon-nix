@@ -135,7 +135,7 @@ flake.nix           inputs + import-tree
 modules/
   kernel.nix        the kernel package and lib.mkKernel
   dtb.nix           device tree for both board variants
-  otm.nix           out-of-tree kernel modules (EC, HID, battmgr)
+  otm.nix           out-of-tree kernel modules (EC, HID, battmgr, camera sensors, ...)
   userspace.nix     patched userspace programs (btop, ffmpeg, libcamera, ...)
   nixos.nix         flake.nixosModules.aspire14
 nixos/
@@ -149,7 +149,7 @@ kernel/
   kernel-trim.nix   generated kernel config trim
 patches/            kernel and device-tree patches
   series.nix        the kernel patch series: order, groups, status
-dts/                board device-tree fragments
+dts/                board device-tree overlays (and one appended fragment)
 pkgs/               out-of-tree drivers, helpers and patched programs
 camera/             libcamera tuning data
 docs/               features, patches, hibernation

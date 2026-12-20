@@ -60,7 +60,7 @@ at probe, or skipped because the value "did not change".
 |---|---|
 | The image signature stays in the NVMe write cache and the reset at power-off loses it: "Image not found" | 2639 flushes the disk after the signature |
 | Watchdog keeps counting / boot kernel's state: reset ~30 s after a restore | 2640 |
-| GICv3 LPI tables at a different address every boot; MSIs (NVMe, PCIe) lost | fixed region `linux,gic-lpi-tables` (`dts/aspire14-gic-lpi.dtsi`, 2638); 2636/2637 replay the ITS state |
+| GICv3 LPI tables at a different address every boot; MSIs (NVMe, PCIe) lost | fixed region `linux,gic-lpi-tables` (`dts/aspire14-gic-lpi.dtso`, 2638); 2636/2637 replay the ITS state |
 | GIC distributor SPI enables/config are the firmware's | 2642 saves and restores them |
 | GPU: zap shader and GMU RSC/PDC setup are one-time | 2641 |
 | Display black: firmware leaves the eDP pixel clock at 319.49 MHz (1 pixel/clock); the restored kernel wants 159.745 MHz and `clk_set_rate()` skips the write because the cached rate matches; the interface runs at 240 Hz and underruns | 2649 reprograms the DP clock generators on the next prepare after a restore |
