@@ -133,7 +133,7 @@ Gemma 4 26B-A4B (QAT Q4_0, 14.4 GB, MoE with 3.8 B active parameters) on the CPU
 ```
 flake.nix           inputs + import-tree
 modules/
-  kernel.nix        kernel source, patches, config trim
+  kernel.nix        the kernel package and lib.mkKernel
   dtb.nix           device tree for both board variants
   otm.nix           out-of-tree kernel modules (EC, HID, battmgr)
   nixos.nix         flake.nixosModules.aspire14
@@ -143,8 +143,11 @@ nixos/
   firmware-option.nix  the optional vendor firmware path
 kernel/
   build-pkgs.nix    native or cross package set for kernel and modules
+  mk-kernel.nix     the kernel derivation, with patch groups switchable
+  out-of-tree.nix   the out-of-tree modules for a given kernel
   kernel-trim.nix   generated kernel config trim
 patches/            kernel and device-tree patches
+  series.nix        the kernel patch series: order, groups, status
 dts/                board device-tree fragments
 pkgs/               out-of-tree drivers and helpers
 camera/             libcamera tuning data
@@ -160,15 +163,17 @@ lab/                bring-up workshop: test notes, measurement tools,
   [linux_ms_dev_kit](https://github.com/jglathe/linux_ms_dev_kit) by Jens Glathe (jglathe),
   pinned to a release tag. The kernel and the device tree are both built from it.
 - `x1p42100-nixos`: [Tokor0's X1P42100 flake](https://github.com/Tokor0/x1p42100-nixos).
-  Its kernel derivation and config are the base of `modules/kernel.nix`, and its `x1p`
+  Its kernel derivation and config are the base of `kernel/mk-kernel.nix`, and its `x1p`
   NixOS module is imported by `modules/nixos.nix`. It follows the `nixpkgs` and
   `linux-src` above, so the pins in this flake decide what it builds. The
   `tokoro.cachix.org` substituter in `flake.nix` is Tokor0's binary cache.
 
 To bump the kernel, point `linux-src` at the new tag in `flake.nix`, run
-`nix flake update linux-src`, and set `kernelVersion` in `modules/kernel.nix` to the new
+`nix flake update linux-src`, and set `kernelVersion` in `kernel/mk-kernel.nix` to the new
 version. Evaluation fails if `kernelVersion` does not match the source's `Makefile`.
-Patches that no longer apply show up in the kernel build.
+Patches that no longer apply show up in the kernel build; a group that breaks can be
+left out with `snapdragon.kernel.disabledPatchGroups` until it is rebased
+(`docs/patches.md`).
 
 ## Usage
 
@@ -224,7 +229,7 @@ provides and the NPU user-space pieces are skipped.
 ## Documentation
 
 - `docs/features.md` — what each subsystem does and how it was verified
-- `docs/patches.md` — the kernel and device-tree patches
+- `docs/patches.md` — the kernel, device-tree and userspace patches, and the patch groups
 - `docs/hibernate.md` — hibernation: what works, every fix, how to check a cycle
 - `docs/troubleshooting.md` — hard-to-find problems by symptom (poweroff reboots, wake alarm,
   silent resets) and how each was found

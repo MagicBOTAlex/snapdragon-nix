@@ -1,72 +1,166 @@
 # Patches
 
-Everything here is applied to the Tokor0 x1p42100 kernel tree. All of it was
-tested on the Acer Aspire 14 AI.
+Everything here was tested on the Acer Aspire 14 AI. The kernel is Tokor0's
+kernel derivation and config ([x1p42100-nixos](https://github.com/Tokor0/x1p42100-nixos),
+`modules/x1p42100.nix`) on Jens Glathe's
+[linux_ms_dev_kit](https://github.com/jglathe/linux_ms_dev_kit) tree (the
+`linux-src` input). Tokor0's derivation brings one patch of its own,
+`drm-msm-dp-write-source-oui` (the OLED panel ignores brightness writes after a
+resume until the source writes its OUI). It is always applied and comes first;
+the series below goes on top.
 
-## Kernel
+## Kernel series
 
-| Patch | What it does |
-|---|---|
-| `2621-drm-msm-dp-recompute-the-eDP-bpp-once-the-link-caps-are-known` | The eDP link came up at 6 bpc until the first modeset; recompute bpp once the link caps are known. |
-| `2626-drm-msm-dpu-runtime-vtotal-vrr-prototype` | Runtime interface vertical-total update driven by the CRTC `VRR_ENABLED` property, without a modeset. |
-| `2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range` | Publishes connector `vrr_capable` from the panel's 30–120 Hz EDID range so userspace can enable it. |
-| `2622-pinctrl-qcom-msm-bound-check-the-group-selector` | Bound-checks the pin group selector; reading `pinmux-pins` oopsed without it. |
-| `2560-media-i2c-Add-OV05C10-camera-sensor-driver` | Front camera sensor driver. |
-| `2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS` | CAMSS resources for this SoC. |
-| `2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver` | IR camera sensor driver (v5 by Ramshouriesh R); local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
-| `2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline` | CSID 680 unpacks RAW10 to 16-bit `Y10` on the RDI path; the video node adopts the routed size/format on S_FMT, so plain V4L2/OpenCV users work. |
-| `2656-drm-bridge-aux-bridge-enable-runtime-PM` | The aux bridge (child of the QMP combo PHYs and Type-C muxes) sat in the PHY's power domain without runtime PM, so the GDSC never powered off. |
-| `2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l` | Charge limit can be turned off again. |
-| `2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010` | Reports battery capacity. |
-| `2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering` | Fixes a NULL dereference in the q6dsp clock driver when the ADSP restarts. |
-| `2633-pinctrl-qcom-save-and-restore-TLMM-across-hibernation` | Hibernation: saves and restores the TLMM pin configuration, which is lost in the power cycle. |
-| `2634-serial-qcom-geni-redo-port-setup-after-hibernation-restore` | Hibernation: redoes the GENI UART setup (Bluetooth) after a restore. |
-| `2636-irqchip-gic-v3-its-replay-mappings-on-resume` | Hibernation: replays the ITS device/collection/event mappings after a restore. |
-| `2637-irqchip-gic-v3-its-preallocate-msi-map-device-tables` | Hibernation: allocates the ITS level-2 device-table pages for all msi-map devices at init. |
-| `2638-irqchip-gic-v3-its-fixed-region-for-LPI-tables` | Hibernation: puts the LPI property/pending tables in a fixed reserved region, so the boot kernel and the restored kernel use the same addresses. |
-| `2639-PM-hibernate-flush-disk-cache-after-writing-the-image` | Hibernation: flushes the disk cache after the image signature is written. |
-| `2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore` | Stops a userspace-started watchdog while the system is frozen and reprograms (or stops) it after a restore. Without it the machine resets about 30 s after a restore. |
-| `2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore` | Hibernation: reloads the zap shader and redoes the GMU RSC/PDC setup after a restore, so the GPU works again. |
-| `2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore` | Hibernation: re-enables the IPCC/CPUCP mailbox signals after a restore. |
-| `2642-irqchip-gic-v3-restore-distributor-state-after-hibernation` | Hibernation: saves and restores the GIC distributor's SPI enable/group/config/priority/routing state; the cold boot leaves the firmware's. |
-| `2643-ASoC-codecs-wcd938x-remove-the-irq-domain-on-unbind` | Makes the WCD938x codec reloadable (its IRQ domain leaked on unbind). |
-| `2644-soundwire-qcom-dispose-of-the-irq-mapping-on-remove` | Makes the SoundWire controller reloadable (stale IRQ mapping with the wrong type). |
-| `2646-soundwire-qcom-disable-runtime-pm-on-remove` | Makes the SoundWire controller reloadable: runtime PM stayed enabled after remove and the next probe oopsed in `sdw_bus_exit_clk_stop()`. |
-| `2648-ASoC-qcom-q6apm-complete-the-unmap-command-with-its-own-opcode` | Every q6apm memory unmap ran into a 5 s timeout (wrong opcode stored for the waiter); unbinding the sound card took 20 s. |
-| `2649-clk-qcom-reprogram-the-DP-RCGs-after-hibernation-restore` | Hibernation: the DP pixel/link clock generators are reprogrammed from the cached rate after a restore. The firmware leaves the eDP pixel clock at twice the rate (one pixel per clock) and `clk_set_rate()` skipped the write, so the panel stayed black. |
-| `2650-media-iris-reload-the-firmware-after-hibernation-restore` | Hibernation: the video codec reloads its firmware on the next open instead of failing until reboot. |
-| `2651-reset-gpio-keep-the-reset-gpio-device-across-a-rebind-of-the-GPIO-provider` | The shared reset line of the two speaker amplifiers could not be bound again after the LPASS pin controller was rebound (ADSP restart, audio reload); the sound card then never came back. |
-| `2652-pinctrl-qcom-spmi-gpio-restore-the-pads-after-hibernation` | Hibernation: restores PMIC GPIO pads Linux configured (the first USB-C retimer's supplies are switched by them). |
-| `2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation` | Hibernation: programs the PMIC interrupt types again and re-enables the SPMI arbiter for unmasked (wakeup) interrupts after a restore; without it the power key can't wake a later s2idle. |
-| `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | Hibernation: restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
-| `2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer` | The MDP core clock is charged per layer mixer and wide planes are split across mixers, so the 2-mixer eDP mode runs at 172 MHz instead of 325 MHz. `msm.dpu_lm_split_clk` (default on, writable at runtime). |
-| `2661`-`2667` (x1e-speakers 0001-0007) | DSP speaker protection with V/I feedback, by Kirill Mitrofanov ([justririll/x1e-speakers](https://github.com/justririll/x1e-speakers), commit 83c4f1f, GPL-2.0-only), carried verbatim: WSA884x V/I sense on both channels and a "SPKR VI" capture DAI (2661, 2662), S32_LE capture in q6apm-dai (2663), topology module-config blobs for every module with the size fix and one SET_CFG per param (2664, 2665; replaces our former 2632), module control links from topology tokens 277-280 (2666), SP_VI channel map [2,1,4,3] (2667). Their 0008/0009 (Windows gain, volume-limit bypass) are not used: the volume caps stay. No effect without a topology that uses them (the normal entry's Romulus topology has no blobs or links). |
-| `2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd` | **Experiment:** `<DP connector>/force_hpd` in debugfs runs the HPD plug/unplug path by hand (HDMI bring-up without a cable event). |
+`patches/series.nix` lists the kernel patches in the order they are applied.
+Each entry has the patch name used in the kernel derivation, the file, a group,
+the upstream status, when it can be dropped, and why it is there. The order is
+part of the derivation and later patches are made against the earlier ones, so
+new entries go at the end unless they have to come earlier. None of the
+patches was in the `linux-src` tree (`jg/ubuntu-qcom-x1e-7.3.3-jg-5`) when the
+list was written, so all of them are `local`.
 
-## ffmpeg
+`kernel/mk-kernel.nix` builds the kernel from that list. The flake exposes it as
+`lib.mkKernel`:
 
-| Patch | What it does |
-|---|---|
-| `ffmpeg/0001-avcodec-v4l2_buffers-copy-only-the-frame-rows-into-packed-buffers` | V4L2 m2m encode: copies only the frame's rows into a driver-padded buffer (Iris reports 1280x736 for 720p). Fixes the SIGSEGV of `h264_v4l2m2m`/`hevc_v4l2m2m` above 480p. Installed as the `ffmpeg` CLI by `nixos/iris.nix`. |
+```nix
+snapdragon.lib.mkKernel { }                                   # = packages.aarch64-linux.kernel
+snapdragon.lib.mkKernel { disabledGroups = [ "experimental" ]; }
+```
+
+With nothing disabled it is the same derivation as `packages.<system>.kernel`.
+An unknown group name is an evaluation error, not a silent no-op.
+
+## Feature switches
+
+In NixOS, set the groups to leave out:
+
+```nix
+snapdragon.kernel.disabledPatchGroups = [ "experimental" ];
+```
+
+The default is `[ ]`, which keeps the flake's own kernel and out-of-tree
+modules, so nothing is rebuilt. Any other value builds the kernel through
+`mkKernel` without those groups, rebuilds the out-of-tree modules
+(`kernel/out-of-tree.nix`) against it, and prints an evaluation warning.
+
+| Group | Patches | What stops working without it |
+|---|---|---|
+| `display` | 2621, 2626, 2630, 2624 | eDP runs at 6 bpc until the first modeset; no VRR (`vrr_capable` and the runtime vtotal update); the MDP core clock goes back to 325 MHz in the 2-mixer eDP mode. |
+| `audio-vi` | 2661-2667 | DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`); the speakers fall back to the plain limiter sink. |
+| `experimental` | 2655 | The `force_hpd` debugfs file for HDMI bring-up. Nothing in normal use. |
+| `pinctrl` | 2622 | Reading `pinmux-pins` in debugfs oopses again. |
+| `camera` | 2560, 2562, 2561, 2563 | Front camera (OV05C10), IR camera (HM1092) and the CAMSS support for this SoC. The `VIDEO_OV05C10` and `VIDEO_HM1092` config options are dropped with them. |
+| `usb-pm` | 2656 | The USB PHY power domains never power off, which costs idle power. |
+| `battery` | 2570, 2571 | The charge limit cannot be turned off again and the `capacity` attribute is missing. The out-of-tree `qcom-battmgr` (2572) is left out too, so the stock driver loads: the battery's model name has a control character, udev drops its events, and upower's charge limit match no longer applies. |
+| `hibernate` | 2631, 2633-2654 | Hibernation restore (see `docs/hibernate.md`): display, GPU, video codec, Bluetooth UART, interrupts and wake-up are broken after a restore, a userspace watchdog resets the machine about 30 s after it, and the audio stack cannot be reloaded, which `nixos/hibernate.nix` relies on. 2631 also fixes a NULL dereference when the ADSP restarts. |
+| `input` | 2660 | The Fn key's glitch on the power-key line turns into a power-key press and powers the machine off. `dts/aspire14-pwrkey-quirk.dtsi` sets the property this patch reads. |
+| `dts` | none in the kernel | The device-tree patches are built in `modules/dtb.nix` (below) and are not switchable. 2510 and 2511 are listed in `series.nix` for reference only. |
+| `diagnostic` | none in the kernel | 2627 and 2628 are hibernation diagnostics, kept for later debugging and not applied. |
+
+### When a kernel bump breaks a group
+
+1. Disable the group (`snapdragon.kernel.disabledPatchGroups`, or
+   `lib.mkKernel { disabledGroups = [ ... ]; }` without NixOS).
+2. Build. If it builds, the rest of the series still applies; if another group
+   fails, disable that one too.
+3. Rebase the disabled group's patches on the new tree, or drop the ones that
+   are now in the kernel source (check `dropWhen`), then enable the group again.
+
+## Kernel patches
+
+| Patch | Group | What it does |
+|---|---|---|
+| `2621-drm-msm-dp-recompute-the-eDP-bpp-once-the-link-caps-are-known` | display | The eDP link came up at 6 bpc until the first modeset; recompute bpp once the link caps are known. |
+| `2626-drm-msm-dpu-runtime-vtotal-vrr-prototype` | display | Runtime interface vertical-total update driven by the CRTC `VRR_ENABLED` property, without a modeset. |
+| `2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer` | display | The MDP core clock is charged per layer mixer and wide planes are split across mixers, so the 2-mixer eDP mode runs at 172 MHz instead of 325 MHz. `msm.dpu_lm_split_clk` (default on, writable at runtime). |
+| `2661`-`2667` (x1e-speakers 0001-0007) | audio-vi | DSP speaker protection with V/I feedback, by Kirill Mitrofanov ([justririll/x1e-speakers](https://github.com/justririll/x1e-speakers), commit 83c4f1f, GPL-2.0-only), carried verbatim: WSA884x V/I sense on both channels and a "SPKR VI" capture DAI (2661, 2662), S32_LE capture in q6apm-dai (2663), topology module-config blobs for every module with the size fix and one SET_CFG per param (2664, 2665; replaces our former 2632), module control links from topology tokens 277-280 (2666), SP_VI channel map [2,1,4,3] (2667). Their 0008/0009 (Windows gain, volume-limit bypass) are not used: the volume caps stay. No effect without a topology that uses them (the normal entry's Romulus topology has no blobs or links). |
+| `2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd` | experimental | **Experiment:** `<DP connector>/force_hpd` in debugfs runs the HPD plug/unplug path by hand (HDMI bring-up without a cable event). |
+| `2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range` | display | Publishes connector `vrr_capable` from the panel's 30–120 Hz EDID range so userspace can enable it. |
+| `2622-pinctrl-qcom-msm-bound-check-the-group-selector` | pinctrl | Bound-checks the pin group selector; reading `pinmux-pins` oopsed without it. |
+| `2560-media-i2c-Add-OV05C10-camera-sensor-driver` | camera | Front camera sensor driver (Pratap Nirujogi). |
+| `2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver` | camera | IR camera sensor driver (v5 by Ramshouriesh R); local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
+| `2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS` | camera | CAMSS resources for this SoC (Wenmeng Liu). |
+| `2656-drm-bridge-aux-bridge-enable-runtime-PM` | usb-pm | The aux bridge (child of the QMP combo PHYs and Type-C muxes) sat in the PHY's power domain without runtime PM, so the GDSC never powered off. |
+| `2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline` | camera | CSID 680 unpacks RAW10 to 16-bit `Y10` on the RDI path; the video node adopts the routed size/format on S_FMT, so plain V4L2/OpenCV users work. |
+| `2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l` | battery | Charge limit can be turned off again. |
+| `2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010` | battery | Reports battery capacity. |
+| `2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering` | hibernate | Fixes a NULL dereference in the q6dsp clock driver when the ADSP restarts. |
+| `2633-pinctrl-qcom-save-and-restore-TLMM-across-hibernation` | hibernate | Saves and restores the TLMM pin configuration, which is lost in the power cycle. |
+| `2634-serial-qcom-geni-redo-port-setup-after-hibernation-restore` | hibernate | Redoes the GENI UART setup (Bluetooth) after a restore. |
+| `2635-mailbox-qcom-ipcc-cpucp-re-enable-signals-after-hibernation-restore` | hibernate | Re-enables the IPCC/CPUCP mailbox signals after a restore. |
+| `2636-irqchip-gic-v3-its-replay-mappings-on-resume` | hibernate | Replays the ITS device/collection/event mappings after a restore. |
+| `2637-irqchip-gic-v3-its-preallocate-msi-map-device-tables` | hibernate | Allocates the ITS level-2 device-table pages for all msi-map devices at init. |
+| `2638-irqchip-gic-v3-its-fixed-region-for-LPI-tables` | hibernate | Puts the LPI property/pending tables in a fixed reserved region, so the boot kernel and the restored kernel use the same addresses. Needs `dts/aspire14-gic-lpi.dtsi`. |
+| `2639-PM-hibernate-flush-disk-cache-after-writing-the-image` | hibernate | Flushes the disk cache after the image signature is written. |
+| `2640-watchdog-sbsa_gwdt-sync-hardware-state-on-resume-restore` | hibernate | Stops a userspace-started watchdog while the system is frozen and reprograms (or stops) it after a restore. Without it the machine resets about 30 s after a restore. |
+| `2641-drm-msm-adreno-redo-one-time-setup-after-hibernation-restore` | hibernate | Reloads the zap shader and redoes the GMU RSC/PDC setup after a restore, so the GPU works again. |
+| `2642-irqchip-gic-v3-restore-distributor-state-after-hibernation` | hibernate | Saves and restores the GIC distributor's SPI enable/group/config/priority/routing state; the cold boot leaves the firmware's. |
+| `2643-ASoC-codecs-wcd938x-remove-the-irq-domain-on-unbind` | hibernate | Makes the WCD938x codec reloadable (its IRQ domain leaked on unbind). |
+| `2644-soundwire-qcom-dispose-of-the-irq-mapping-on-remove` | hibernate | Makes the SoundWire controller reloadable (stale IRQ mapping with the wrong type). |
+| `2646-soundwire-qcom-disable-runtime-pm-on-remove` | hibernate | Makes the SoundWire controller reloadable: runtime PM stayed enabled after remove and the next probe oopsed in `sdw_bus_exit_clk_stop()`. |
+| `2648-ASoC-qcom-q6apm-complete-the-unmap-command-with-its-own-opcode` | hibernate | Every q6apm memory unmap ran into a 5 s timeout (wrong opcode stored for the waiter); unbinding the sound card took 20 s. |
+| `2649-clk-qcom-reprogram-the-DP-RCGs-after-hibernation-restore` | hibernate | The DP pixel/link clock generators are reprogrammed from the cached rate after a restore. The firmware leaves the eDP pixel clock at twice the rate (one pixel per clock) and `clk_set_rate()` skipped the write, so the panel stayed black. |
+| `2650-media-iris-reload-the-firmware-after-hibernation-restore` | hibernate | The video codec reloads its firmware on the next open instead of failing until reboot. |
+| `2651-reset-gpio-keep-the-reset-gpio-device-across-a-rebind-of-the-GPIO-provider` | hibernate | The shared reset line of the two speaker amplifiers could not be bound again after the LPASS pin controller was rebound (ADSP restart, audio reload); the sound card then never came back. |
+| `2652-pinctrl-qcom-spmi-gpio-restore-the-pads-after-hibernation` | hibernate | Restores PMIC GPIO pads Linux configured (the first USB-C retimer's supplies are switched by them). |
+| `2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation` | hibernate | Programs the PMIC interrupt types again and re-enables the SPMI arbiter for unmasked (wakeup) interrupts after a restore; without it the power key can't wake a later s2idle. |
+| `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | hibernate | Restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
+| `2660-input-pm8941-pwrkey-skip-release-only-glitch` | input | Ignores release-only power-key events on boards that set `qcom,no-synthetic-press`; the Fn key's glitch on KPDPWR was turned into a power-key press. |
+
+### In `patches/` but not in the kernel build
+
+| Patch | Group | Status |
+|---|---|---|
+| `2510-dt-bindings-arm-qcom-Add-the-Acer-Aspire-14-AI-and-16-AI` | dts | Board bindings (Birk Skyum), only for an upstream submission. |
+| `2511-firmware-qcom-scm-Allow-QSEECOM-on-the-Acer-Aspire-14-AI-and-16-AI` | dts | QSEECOM allowlist for these boards (Birk Skyum). Not applied; never run with QSEECOM here. |
+| `2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings` | battery | Applied out of tree by `pkgs/qcom-battmgr`, so it needs no kernel rebuild. |
+| `2620-drm-msm-a6xx-EXPERIMENTAL-enable-IFPC-on-Adreno-X1-45` | experimental | Not applied. IFPC on X1-45, only tried in a one-shot kernel (`lab/notes/gpu-features.md`). |
+| `2623-drm-panel-edp-Add-CSW-MNE007QS3-A` | display | Not applied. The panel works with the conservative fallback timings. |
+| `2625-drm-msm-dp-EXPERIMENTAL-static-low-refresh-modes-for-eDP` | experimental | Not applied. Static low-refresh modes, superseded by 2624/2626; does not apply to the current tree. |
+| `2627-pm-hibernate-skip-device-pm-diagnostic` | diagnostic | Not applied. Keeps the console alive while the hibernation image is written. |
+| `2628-pm-hibernate-restore-path-tracing-diagnostic` | diagnostic | Not applied. Framebuffer bars and markers along the restore path; does not apply to the current tree. |
+| `2629-PCI-qcom-power-the-host-fully-down-for-hibernation` | hibernate | Not applied. Forced PCIe power-down for freeze, unused since the other fixes. |
 
 ## Device tree
 
-The DTB is built from the same tree and includes the upstream board patch plus
-local fragments:
+The DTB is built from the same `linux-src` tree in `modules/dtb.nix`, separately
+from the kernel, so these patches are not part of the kernel series and are not
+switchable. Applied in this order:
 
-| Patch / fragment | What it does |
+| Patch | What it does |
 |---|---|
-| `2512-arm64-dts-qcom-Add-the-Acer-Aspire-14-AI-and-16-AI` | Base board description for both variants. |
+| `2512-arm64-dts-qcom-Add-the-Acer-Aspire-14-AI-and-16-AI` | Base board description for both variants (Birk Skyum). Applied with its `Makefile` hunk filtered out (`filterdiff -x '*/Makefile'`), since the DTBs are compiled directly. |
 | `2513-…-Enable-audio` | WSA884x speakers, WCD9385 codec, VA/DMIC microphones. |
 | `2514-…-Enable-Iris` | Video codec with the Purwa firmware. |
 | `2516-…-Enable-the-front-camera` | OV05C10 on CCI1/CSIPHY4. |
+
+The fragments are then appended to `x1p42100-acer-aspire-14-ai.dts`:
+
+| Fragment | What it does |
+|---|---|
 | `dts/aspire14-cpu-thermal.dtsi` | CPU passive cooling at 84 °C, hot at 100 °C. |
+| `dts/aspire14-camera.dtsi` | Front camera orientation. |
 | `dts/aspire14-ec.dtsi` | Embedded controller at i2c5 0x70, IRQ gpio 66. |
 | `dts/aspire14-ramoops.dtsi` | pstore/ramoops region. |
 | `dts/aspire14-dmic.dtsi` | Lid microphone pair pins and power. |
 | `dts/aspire14-battery.dtsi` | PMIC SDAM cells for the charge limit. |
 | `dts/aspire14-lid-nowake.dtsi` | Lid switch reports state but is not a wake source. |
 | `dts/aspire14-gic-lpi.dtsi` | Reserved 1 MiB region for the GIC LPI tables (hibernation, patch 2638). |
+| `dts/aspire14-ir-cam.dtsi` | IR camera (HM1092) and its LM3644 illuminator. |
+| `dts/aspire14-pwrkey-quirk.dtsi` | `qcom,no-synthetic-press` on the power key (patch 2660). |
+| `dts/aspire14-qref-supply.dtsi` | Keeps the LDO that also feeds the QREF reference clocks on, so poweroff does not reboot. |
+
+The tree's `x1p-sleep.dtso` overlay (jglathe/linux_ms_dev_kit#102) is then
+applied to both board DTBs.
+
+## Userspace
+
+| Patch | Used by | What it does |
+|---|---|---|
+| `patches/ffmpeg/0001-avcodec-v4l2_buffers-copy-only-the-frame-rows-into-packed-buffers` | `nixos/iris.nix` | V4L2 m2m encode: copies only the frame's rows into a driver-padded buffer (Iris reports 1280x736 for 720p). Fixes the SIGSEGV of `h264_v4l2m2m`/`hevc_v4l2m2m` above 480p. Installed as the `ffmpeg` CLI. |
+| `patches/btop/0001-linux-add-Qualcomm-Adreno-msm-GPU-support` | `nixos/btop.nix` | A "qualcomm" GPU backend for btop, fed by devfreq, thermal zones and DRM fdinfo (no root). |
+| `patches/btop/0002-linux-show-the-Qualcomm-Hexagon-NPU-CDSP-next-to-the-GPUs` | `nixos/btop.nix` | Shows the Hexagon NPU (CDSP) next to the GPUs. |
+| `pkgs/libcamera/softisp-mono-10bit-packed.patch` | `nixos/libcamera-mono.nix` | A monochrome path in libcamera's software ISP, so the HM1092 IR camera is offered as a normal processed camera (grey RGB with the usual black level, gains and gamma). Swapped into the closure with `system.replaceDependencies`. |
 
 ## Kernel configuration
 
