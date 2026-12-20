@@ -122,6 +122,11 @@ let
         patch = ../patches/2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;
       }
       {
+        # IR camera as plain V4L2 Y10: CSID unpacks, S_FMT follows the pipeline.
+        name = "media-qcom-camss-y10-unpacked";
+        patch = ../patches/2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline.patch;
+      }
+      {
         # Charge limit can be turned off again; capacity is reported.
         name = "power-supply-qcom-battmgr-charge-control";
         patch = ../patches/2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l.patch;

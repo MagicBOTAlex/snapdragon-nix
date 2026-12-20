@@ -1,0 +1,145 @@
+From: BOTSnap <botsnap@localhost>
+Subject: [PATCH] media: qcom: camss: unpacked Y10 on the 680 CSID, S_FMT follows the pipeline
+
+Two changes that make a 10-bit mono sensor (the HM1092 IR camera on the
+Acer Aspire 14 AI) usable by plain V4L2 applications without CPU work:
+
+- CSID 680 RDI: the Y10_2X8_PADHI_LE source format is decoded by the CSID
+  (decode format RAW10, plain 16-bit output, LSB aligned) instead of passed
+  through MIPI-packed, so the RDI writes V4L2_PIX_FMT_Y10. The gen2 CSID
+  format table gains the matching entry; csid_src_pad_code() already
+  offered the code, which then hit "Unknown format".
+- camss-video: TRY_FMT/S_FMT adopt the frame size and media bus code of
+  the linked source pad. A request for another size or pixel format is
+  adjusted (as S_FMT may) instead of failing later with -EPIPE at
+  STREAMON. OpenCV, for example, asks for 640x480 YUYV first.
+
+Measured on the IR camera: 560x360 Y10, values 0..1023, 23.8 fps; OpenCV
+VideoCapture on the RDI node picks Y10 by itself and reads frames.
+
+---
+diff -ruN a/drivers/media/platform/qcom/camss/camss-csid-680.c b/drivers/media/platform/qcom/camss/camss-csid-680.c
+--- a/drivers/media/platform/qcom/camss/camss-csid-680.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-680.c
+@@ -151,6 +151,7 @@
+ #define		RDI_CFG1_CROP_V_EN				BIT(8)
+ #define		RDI_CFG1_MISR_EN				BIT(9)
+ #define		RDI_CFG1_PLAIN_ALIGN_MSB			BIT(11)
++#define		RDI_CFG1_PLAIN_FORMAT_16			(1 << 12)	/* bits 13:12: 0 = 8, 1 = 16, 2 = 32 bit */
+ #define		RDI_CFG1_EARLY_EOF_EN				BIT(14)
+ #define		RDI_CFG1_PACKING_MIPI				BIT(15)
+ 
+@@ -261,8 +262,14 @@
+ 	 */
+ 	dt_id = port & 0x03;
+ 
+-	/* note: for non-RDI path, this should be format->decode_format */
+-	val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
++	/*
++	 * Packed MIPI formats pass through as payload. The 2X8_PADHI formats
++	 * are decoded by the CSID and written unpacked, one pixel per 16 bits.
++	 */
++	if (input_format->code == MEDIA_BUS_FMT_Y10_2X8_PADHI_LE)
++		val |= format->decode_format << RDI_CFG0_DECODE_FORMAT;
++	else
++		val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
+ 	val |= format->data_type << RDI_CFG0_DATA_TYPE;
+ 	val |= vc << RDI_CFG0_VIRTUAL_CHANNEL;
+ 	val |= dt_id << RDI_CFG0_DT_ID;
+@@ -275,7 +282,10 @@
+ 	val |= RDI_CFG1_DROP_V_EN;
+ 	val |= RDI_CFG1_CROP_H_EN;
+ 	val |= RDI_CFG1_CROP_V_EN;
+-	val |= RDI_CFG1_PACKING_MIPI;
++	if (input_format->code != MEDIA_BUS_FMT_Y10_2X8_PADHI_LE)
++		val |= RDI_CFG1_PACKING_MIPI;
++	else
++		val |= RDI_CFG1_PLAIN_FORMAT_16;
+ 
+ 	writel(val, csid->base + CSID_RDI_CFG1(port));
+ 
+diff -ruN a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/platform/qcom/camss/camss-csid.c
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -425,6 +425,13 @@
+ 		1,
+ 	},
+ 	{
++		MEDIA_BUS_FMT_Y10_2X8_PADHI_LE,
++		MIPI_CSI2_DT_RAW10,
++		DECODE_FORMAT_UNCOMPRESSED_10_BIT,
++		16,
++		1,
++	},
++	{
+ 		MEDIA_BUS_FMT_SBGGR12_1X12,
+ 		MIPI_CSI2_DT_RAW12,
+ 		DECODE_FORMAT_UNCOMPRESSED_12_BIT,
+diff -ruN a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -544,10 +544,56 @@
+ 	return 0;
+ }
+ 
++/*
++ * Follow the linked source pad: the only frame size and media bus code that
++ * can stream are the ones configured on the subdev, so adjust a request to
++ * them (as S_FMT may) instead of failing later with -EPIPE at STREAMON.
++ * Generic V4L2 applications (OpenCV, ...) then get a working format.
++ */
++static void video_match_remote_format(struct camss_video *video,
++				      struct v4l2_format *f)
++{
++	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
++	struct v4l2_subdev *subdev;
++	unsigned int i;
++	int first = -1;
++	u32 pad;
++
++	subdev = video_remote_subdev(video, &pad);
++	if (!subdev)
++		return;
++
++	fmt.pad = pad;
++	if (v4l2_subdev_call(subdev, pad, get_fmt, NULL, &fmt))
++		return;
++
++	for (i = 0; i < video->nformats; i++) {
++		if (video->formats[i].code != fmt.format.code)
++			continue;
++		if (video->formats[i].pixelformat == pix_mp->pixelformat)
++			break;
++		if (first < 0)
++			first = i;
++	}
++	if (i == video->nformats) {
++		if (first < 0)
++			return;
++		pix_mp->pixelformat = video->formats[first].pixelformat;
++	}
++
++	pix_mp->width = fmt.format.width;
++	pix_mp->height = fmt.format.height;
++}
++
+ static int video_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ {
+ 	struct camss_video *video = video_drvdata(file);
+ 
++	video_match_remote_format(video, f);
++
+ 	return __video_try_fmt(video, f);
+ }
+ 
+@@ -559,6 +605,7 @@
+ 	if (vb2_is_busy(&video->vb2_q))
+ 		return -EBUSY;
+ 
++	video_match_remote_format(video, f);
+ 	ret = __video_try_fmt(video, f);
+ 	if (ret < 0)
+ 		return ret;
