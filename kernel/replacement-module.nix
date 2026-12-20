@@ -1,0 +1,223 @@
+# mkReplacementModule: rebuild in-tree kernel modules out of tree with extra
+# patches, so a patch that only touches modular drivers needs no kernel
+# rebuild and does not block a kernel bump.
+#
+# The sources are the kernel's own directories, copied from kernel.src. Every
+# kernelPatches hunk for those directories is applied first, so the copy is the
+# tree the in-tree module was built from, then the module's own patches (the
+# series.nix entries with where = "module:<name>", plus `extraPatches`) on top.
+# The .ko files go to lib/modules/<version>/updates/. depmod prefers updates/
+# over kernel/, so modprobe loads the replacement, and the NixOS initrd does as
+# well: its module closure (makeModulesClosure) resolves modules through
+# modprobe on the aggregated tree, extraModulePackages included, and copies
+# the file modprobe picked.
+#
+# Fallback: the stock module stays in the kernel (it must be =m, which the
+# build checks through `configFlags`). If any patch no longer applies, has no
+# hunk in `dirs` (renamed file), or touches a file outside `dirs` (the module
+# would silently miss part of it), the build prints a warning, installs no
+# .ko and writes $out/share/replacement-modules/<name>.FAILED with the reason.
+# The system then simply uses the stock in-tree module, and the build of the
+# whole system does not stop because a patch drifted on a kernel bump.
+# A compile error after the patches applied is a real error and fails the
+# build as usual. On success, <name>.applied lists the patches. When every
+# patch of the module belongs to a disabled group there is nothing to apply:
+# the package installs nothing and says so in <name>.SKIPPED, so a disabled
+# group needs no special case in the NixOS module.
+#
+# The stock module is built by the kernel as before, so the fallback is
+# there without a kernel rebuild. Modules that the initrd loads get the
+# replacement there too, because the initrd's module closure is taken from the
+# same aggregated tree (nixpkgs pkgs/build-support/kernel/modules-closure.sh:
+# modprobe --show-depends on system.modulesTree, then the chosen file copied).
+{ lib, stdenv, kernel, patchutils }:
+
+{
+  # package name, and the "module:<name>" tag in patches/series.nix
+  name,
+  # in-tree directories to copy, relative to the source root
+  dirs,
+  # the .ko files that are installed (base names, without directory)
+  kos,
+  # CONFIG_x options of the modules, e.g. [ "BATTERY_QCOM_BATTMGR" ]. Each
+  # must be =m in the kernel config (the stock module is the fallback); they
+  # are also passed to make, for directories whose Makefile tests them.
+  configFlags,
+  # series groups left out (snapdragon.kernel.disabledPatchGroups)
+  disabledGroups ? [ ],
+  # patches that are not in series.nix (paths)
+  extraPatches ? [ ],
+  # optional Kbuild per directory ({ "drivers/foo" = "obj-m += foo.o"; }),
+  # which kbuild reads instead of the directory's Makefile: builds only the
+  # listed objects of a directory full of unrelated drivers.
+  kbuild ? { },
+  # files outside `dirs` that patches may touch without that being a problem
+  # (globs relative to the source root, e.g. documentation)
+  ignoreOutside ? [ "Documentation/*" "MAINTAINERS" ],
+  extraNativeBuildInputs ? [ ],
+  # make W=1 (in-tree code is not always W=1-clean, so off by default)
+  w1 ? false,
+  description ? "${name} (in-tree module rebuilt with local patches)",
+}:
+let
+  series = import ../patches/series.nix;
+  where = "module:${name}";
+  entries = builtins.filter (
+    e: (e.where or "kernel") == where && !(builtins.elem e.group disabledGroups)
+  ) series.kernel;
+  modulePatches = map (e: e.file) entries ++ extraPatches;
+  # kernelPatches entries without a patch only carry config.
+  kernelPatches = map (p: p.patch) (builtins.filter (p: (p.patch or null) != null) kernel.kernelPatches);
+  ver = kernel.modDirVersion;
+  shareDir = "$out/share/replacement-modules";
+  q = lib.escapeShellArg;
+in
+stdenv.mkDerivation {
+  pname = name;
+  version = "${ver}";
+
+  src = kernel.src;
+  sourceRoot = ".";
+  unpackPhase = ''
+    runHook preUnpack
+    mkdir tree
+    # A directory that a kernel bump moved away is a fallback case too
+    # (reported by patchPhase), not a build failure.
+    missing=
+    for d in ${lib.escapeShellArgs dirs}; do
+      mkdir -p "tree/$(dirname "$d")"
+      if [ -d "$src" ]; then
+        cp -r "$src/$d" "tree/$d" || missing="$missing $d"
+      else
+        tar -xf "$src" -C tree --wildcards --strip-components=1 "*/$d/*" || missing="$missing $d"
+      fi
+    done
+    chmod -R u+w tree
+    runHook postUnpack
+  '';
+
+  nativeBuildInputs = kernel.moduleBuildDependencies ++ [ patchutils ] ++ extraNativeBuildInputs;
+  hardeningDisable = [ "pic" "format" ];
+
+  # The patches are tried on the copy itself, in order: a later patch can
+  # depend on an earlier one, so a per-patch --dry-run on the clean tree would
+  # not say whether the whole sequence applies. Nothing is built or installed
+  # unless all of them went in.
+  patchPhase = ''
+    runHook prePatch
+    failed= skipped=
+    fail() { failed="''${failed}$1"$'\n'; echo "replacement module ${name}: $1" >&2; }
+    patchName() { basename "$1" | sed 's/^[a-z0-9]\{32\}-//'; }
+    incl=(); for d in ${lib.escapeShellArgs dirs}; do incl+=(-i "*/$d/*"); done
+    [ -z "$missing" ] || fail "not in the kernel source:$missing"
+
+    ${lib.optionalString (modulePatches == [ ]) ''
+      skipped="no patches to apply: every series.nix entry with where = \"${where}\" is in a disabled group (or there is none)"
+      echo "replacement module ${name}: $skipped" >&2
+    ''}
+    # The kernel's own patches, as far as they touch these directories.
+    for p in ${lib.escapeShellArgs (map (p: "${p}") kernelPatches)}; do
+      filterdiff "''${incl[@]}" "$p" > hunk.patch
+      [ -s hunk.patch ] || continue
+      echo "kernel patch: $p"
+      patch -p1 -d tree --forward --batch --no-backup-if-mismatch < hunk.patch \
+        || fail "kernel patch $(patchName "$p") does not apply to the copied directories"
+    done
+
+    # The module's own patches.
+    for p in ${lib.escapeShellArgs (map (p: "${p}") modulePatches)}; do
+      echo "module patch: $p"
+      outside=$(lsdiff --strip=1 "$p" | while read -r f; do
+        keep=1
+        for d in ${lib.escapeShellArgs dirs}; do case "$f" in "$d"/*) keep=0 ;; esac; done
+        for g in ${lib.escapeShellArgs ignoreOutside}; do case "$f" in $g) keep=0 ;; esac; done
+        [ $keep = 0 ] || echo "$f"
+      done)
+      [ -z "$outside" ] || fail "$(patchName "$p") also changes $(echo $outside), outside ${toString dirs}"
+      filterdiff "''${incl[@]}" "$p" > hunk.patch
+      if [ ! -s hunk.patch ]; then
+        fail "$(patchName "$p") has no hunk in ${toString dirs}"
+        continue
+      fi
+      patch -p1 -d tree --forward --batch --no-backup-if-mismatch < hunk.patch \
+        || fail "$(patchName "$p") does not apply"
+    done
+
+    if [ -z "$failed$skipped" ]; then
+      ${lib.concatStrings (
+        lib.mapAttrsToList (d: text: ''
+          printf '%s\n' ${q text} > tree/${q d}/Kbuild
+        '') kbuild
+      )}
+      printf 'obj-m += %s/\n' ${lib.escapeShellArgs dirs} > tree/Kbuild
+    fi
+    runHook postPatch
+  '';
+
+  # The kernel's -C/M= external module build, as in the other pkgs/.
+  kmake = [
+    "-C" "${kernel.dev}/lib/modules/${ver}/build"
+    "ARCH=${stdenv.hostPlatform.linuxArch}"
+  ]
+  ++ map (c: "CONFIG_${c}=m") configFlags
+  ++ lib.optional w1 "W=1"
+  ++ lib.optional (stdenv.hostPlatform != stdenv.buildPlatform) "CROSS_COMPILE=${stdenv.cc.targetPrefix}";
+
+  # The stock module is the fallback, so it has to exist: each option must be
+  # =m in the kernel config. Checked even when the patches failed.
+  configurePhase = ''
+    runHook preConfigure
+    for c in ${lib.escapeShellArgs configFlags}; do
+      grep -qx "CONFIG_$c=m" ${kernel.dev}/lib/modules/${ver}/build/.config || {
+        echo "mkReplacementModule ${name}: CONFIG_$c is not =m in the kernel config," >&2
+        echo "so there would be no stock module to fall back to." >&2
+        exit 1
+      }
+    done
+    runHook postConfigure
+  '';
+
+  buildPhase = ''
+    runHook preBuild
+    # -Wno-missing-include-dirs: the jglathe tree adds -I ubuntu/include,
+    # which the dev output lacks.
+    if [ -z "$failed$skipped" ]; then
+      make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" \
+        KCFLAGS="-Werror -Wno-missing-include-dirs" modules
+    fi
+    runHook postBuild
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    mkdir -p ${shareDir}
+    if [ -n "$skipped" ]; then
+      printf '%s\n' "$skipped" > ${shareDir}/${name}.SKIPPED
+    elif [ -n "$failed" ]; then
+      printf '%s' "$failed" > ${shareDir}/${name}.FAILED
+      echo "WARNING: replacement module ${name} NOT installed; the stock in-tree module is used." >&2
+      echo "         Reason(s), also in ${shareDir}/${name}.FAILED:" >&2
+      printf '%s' "$failed" | sed 's/^/           /' >&2
+    else
+      for k in ${lib.escapeShellArgs kos}; do
+        f=$(find tree -name "$k" -type f | head -n1)
+        [ -n "$f" ] || { echo "mkReplacementModule ${name}: $k was not built" >&2; exit 1; }
+        install -Dm444 "$f" "$out/lib/modules/${ver}/updates/$k"
+      done
+      printf '%s\n' ${lib.escapeShellArgs (map baseNameOf (map toString modulePatches))} \
+        > ${shareDir}/${name}.applied
+    fi
+    runHook postInstall
+  '';
+
+  passthru = {
+    inherit modulePatches dirs kos;
+    replacementModule = true;
+  };
+
+  meta = {
+    inherit description;
+    license = lib.licenses.gpl2Only;
+    platforms = [ "aarch64-linux" ];
+  };
+}

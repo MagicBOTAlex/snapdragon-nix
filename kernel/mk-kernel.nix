@@ -67,7 +67,11 @@ in
 let
   # A typo would otherwise silently keep the group.
   unknown = lib.subtractLists series.groups disabledGroups;
-  enabled = builtins.filter (e: !(builtins.elem e.group disabledGroups)) series.kernel;
+  # Entries with where = "module:<package>" are not kernel patches: that
+  # package rebuilds the in-tree module with them (../kernel/replacement-module.nix).
+  enabled = builtins.filter (
+    e: e.where == "kernel" && !(builtins.elem e.group disabledGroups)
+  ) series.kernel;
   # Only name and patch reach buildLinux; the other fields are documentation.
   patches = map (e: { inherit (e) name; patch = e.file; }) enabled;
 in

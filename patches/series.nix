@@ -10,6 +10,10 @@
 #             rename changes the kernel; keep it.
 #   file      the patch.
 #   group     the feature switch it belongs to (groups below).
+#   where     "kernel": applied by mkKernel (../kernel/mk-kernel.nix).
+#             "module:<package>": not in the kernel; the package rebuilds the
+#             in-tree module out of tree with it (../kernel/replacement-module.nix)
+#             and falls back to the stock module if it stops applying.
 #   upstream  "local" unless the change is already in a released kernel.
 #   dropWhen  when the entry can go.
 #   why       what breaks without it.
@@ -39,6 +43,7 @@
       name = "drm-msm-dp-edp-bpp";
       file = ./2621-drm-msm-dp-recompute-the-eDP-bpp-once-the-link-caps-are-known.patch;
       group = "display";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "eDP was driven at 6 bpc after boot, before the link caps were read.";
@@ -47,6 +52,7 @@
       name = "drm-msm-dpu-runtime-vtotal-vrr";
       file = ./2626-drm-msm-dpu-runtime-vtotal-vrr-prototype.patch;
       group = "display";
+      where = "kernel";
       upstream = "local";
       dropWhen = "msm gets runtime VRR in the kernel source";
       why = "Runtime interface vtotal update, driven by the CRTC VRR_ENABLED property.";
@@ -55,6 +61,7 @@
       name = "drm-msm-dpu-lm-split-clk";
       file = ./2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer.patch;
       group = "display";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "Core clock per layer mixer: the 2-mixer eDP mode runs the MDP at 172 MHz, not 325.";
@@ -70,6 +77,7 @@
       name = "asoc-wsa884x-visense-2ch";
       file = ./2661-ASoC-codecs-wsa884x-enable-both-V-and-I-channels-of-.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "wsa884x VISENSE port: both channels (V and I).";
@@ -78,6 +86,7 @@
       name = "asoc-wsa884x-vi-capture-dai";
       file = ./2662-ASoC-codecs-wsa884x-add-V-I-sense-feedback-capture-D.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "wsa884x \"SPKR VI\" capture DAI with its own TX SoundWire stream.";
@@ -86,6 +95,7 @@
       name = "asoc-q6apm-dai-s32-capture";
       file = ./2663-ASoC-qcom-q6apm-dai-allow-S32_LE-capture.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "q6apm-dai: S32_LE capture (V and I packed in one 32-bit word).";
@@ -94,6 +104,7 @@
       name = "asoc-audioreach-module-cfg-any";
       file = ./2664-ASoC-qcom-audioreach-send-topology-module-config-to-.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Topology module config blobs sent to every module (after the driver's params).";
@@ -102,6 +113,7 @@
       name = "asoc-audioreach-module-cfg-fix";
       file = ./2665-ASoC-qcom-topology-fix-module-config-blob-handling.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Blob size fix (supersedes our 2632) and one SET_CFG per param.";
@@ -110,6 +122,7 @@
       name = "asoc-audioreach-ctrl-links";
       file = ./2666-ASoC-qcom-audioreach-add-module-control-links.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Control links (SP_VI -> SP, intent 0x08001204) from topology tokens 277..280.";
@@ -118,6 +131,7 @@
       name = "asoc-audioreach-sp-vi-chmap";
       file = ./2667-ASoC-qcom-audioreach-fix-speaker-protection-VI-chann.patch;
       group = "audio-vi";
+      where = "kernel";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "SP_VI channel map [2,1,4,3] (Isense low half, Vsense high half).";
@@ -127,6 +141,7 @@
       name = "drm-msm-dp-force-hpd";
       file = ./2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd.patch;
       group = "experimental";
+      where = "kernel";
       upstream = "local";
       dropWhen = "HDMI output works without it";
       why = "EXPERIMENT: <DP connector>/force_hpd in debugfs, to train the HDMI bridge with no monitor.";
@@ -135,6 +150,7 @@
       name = "drm-msm-dp-edp-vrr-capable";
       file = ./2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range.patch;
       group = "display";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "The connector advertises the panel's 30-120 Hz range (vrr_capable).";
@@ -143,6 +159,7 @@
       name = "pinctrl-qcom-msm-group-bounds";
       file = ./2622-pinctrl-qcom-msm-bound-check-the-group-selector.patch;
       group = "pinctrl";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "pinmux-pins oopsed on an out-of-range group selector.";
@@ -153,6 +170,7 @@
       name = "media-qcom-camss-x1p42100";
       file = ./2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;
       group = "camera";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "CAMSS resources for this SoC.";
@@ -161,6 +179,7 @@
       name = "drm-bridge-aux-bridge-runtime-pm";
       file = ./2656-drm-bridge-aux-bridge-enable-runtime-PM.patch;
       group = "usb-pm";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "USB PHY power domains could never power off: the aux bridge child sat in them without runtime PM.";
@@ -169,6 +188,7 @@
       name = "media-qcom-camss-y10-unpacked";
       file = ./2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline.patch;
       group = "camera";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "IR camera as plain V4L2 Y10: CSID unpacks, S_FMT follows the pipeline.";
@@ -177,6 +197,7 @@
       name = "power-supply-qcom-battmgr-charge-control";
       file = ./2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l.patch;
       group = "battery";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "Charge limit can be turned off again; capacity is reported.";
@@ -185,9 +206,19 @@
       name = "power-supply-qcom-battmgr-x1e-capacity";
       file = ./2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010.patch;
       group = "battery";
+      where = "kernel";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "The capacity attribute exists, for tools that read it directly.";
+    }
+    {
+      name = "power-supply-qcom-battmgr-padded-strings";
+      file = ./2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings.patch;
+      group = "battery";
+      where = "module:qcom-battmgr";
+      upstream = "local";
+      dropWhen = "in the kernel source";
+      why = "The battery's model name had a control character; udev dropped its events and upower's charge-limit match failed.";
     }
   ]
   # Hibernation (S4) fixes, see docs/hibernate.md. Each one is a no-op
@@ -204,6 +235,7 @@
         name = e.stem;
         file = ./. + "/${e.stem}.patch";
         group = e.group or "hibernate";
+        where = "kernel";
         upstream = "local";
         dropWhen = e.dropWhen or "in the kernel source";
         inherit (e) why;
@@ -317,13 +349,6 @@
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "QSEECOM (UEFI variables) on these boards (Birk Skyum). Not applied: never run with QSEECOM here.";
-    }
-    {
-      file = ./2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings.patch;
-      group = "battery";
-      upstream = "local";
-      dropWhen = "in the kernel build (then drop pkgs/qcom-battmgr)";
-      why = "Applied out of tree by pkgs/qcom-battmgr, so it needs no kernel rebuild.";
     }
     {
       file = ./2620-drm-msm-a6xx-EXPERIMENTAL-enable-IFPC-on-Adreno-X1-45.patch;
