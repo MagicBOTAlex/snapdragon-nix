@@ -21,6 +21,11 @@
 #    out of range here).
 #  - restart_playback(): the active profile is read from the platform-sound card's own
 #    entry, not from the first card pactl lists.
+#  - ensure_speaker_node(): after the warm-up, restart WirePlumber if the warm-up's PCM
+#    use made it miss the speaker sink at session start.
+#  - idle: block on PipeWire events (`pactl subscribe`, IDLE_TIMEOUT fallback) instead of
+#    polling every POLL seconds; POLL only applies while the speakers are on. Sleeps are
+#    `read -t` on a FIFO, not forked `sleep`s.
 #
 # Keep the WSA speaker V/I feedback capture running while the speakers play.
 #
@@ -38,6 +43,8 @@ CARD_ID=${CARD_ID:-X1E80100ACERAsp}	# [acer]
 PCM_DEV=${PCM_DEV:-4}
 SPK_PCM=${SPK_PCM:-1}	# speaker playback PCM (UCM: hw:N,1)
 POLL=${POLL:-0.2}
+SPK_NODE=${SPK_NODE:-alsa_output.platform-sound.HiFi__Speaker__sink}	# [acer]
+IDLE_TIMEOUT=${IDLE_TIMEOUT:-5}		# [acer] idle: wait for a PipeWire event, at most this long
 WARMUP=${WARMUP:-1}			# [acer] 0: no boot-time silent warm-up stream
 RESTART_PLAYBACK=${RESTART_PLAYBACK:-1}	# [acer] 0: never toggle the PipeWire card profile
 AMP_REGS=${AMP_REGS:-1}			# [acer] 0: no SoundWire debugfs register dump
@@ -223,6 +230,26 @@ warm_up() {
 	rm -f /run/spkr-vi-silence.raw
 }
 
+# [acer] The warm-up holds the speaker PCM for a moment; when the PipeWire session starts
+# at the same time, WirePlumber fails to open the speaker ("Device or resource busy"),
+# gives up on HiFi__Speaker__sink and the speakers stay silent until it restarts. After
+# the warm-up, give each running session up to 10 s to have the node, else restart its
+# WirePlumber once.
+ensure_speaker_node() {
+	for sock in /run/user/*/pulse/native; do
+		[ -S "$sock" ] || continue
+		uid=${sock#/run/user/}; uid=${uid%%/*}
+		user=$(id -nu "$uid" 2>/dev/null) || continue
+		ux() { runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" "$@"; }
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			ux pw-cli info "$SPK_NODE" >/dev/null 2>&1 && continue 2
+			sleep 1
+		done
+		echo "speaker node missing for $user after the warm-up, restarting WirePlumber"
+		ux systemctl --user restart wireplumber.service
+	done
+}
+
 stop_vi() {
 	[ -n "$pid" ] || return
 	kill "$pid" 2>/dev/null
@@ -236,10 +263,42 @@ stop_vi() {
 	rpid=""
 }
 
-trap 'stop_vi; exit 0' INT TERM
+# [acer] Idle wait. While the speakers are off there is nothing to do until something
+# starts playing, so instead of polling every POLL seconds (two forks each, ~40 wakeups/s
+# on an idle laptop) block on PipeWire's event stream (`pactl subscribe` as the session
+# user): a sink going to RUNNING wakes the loop at once. IDLE_TIMEOUT bounds the wait for
+# playback that bypasses PipeWire, and is the plain wait when no session is running.
+# `read -t` waits without forking a `sleep`.
+idle_fifo=/run/spkr-vi-idle.fifo	# nobody writes it: `read -t` on it is a fork-free sleep
+events_fifo=/run/spkr-vi-events.fifo
+rm -f "$idle_fifo" "$events_fifo"
+mkfifo -m 600 "$idle_fifo" "$events_fifo"
+exec 4<> "$idle_fifo"
+exec 3<> "$events_fifo"
+events_pid=""
+idle_wait() {
+	if [ -z "$events_pid" ] || ! kill -0 "$events_pid" 2>/dev/null; then
+		events_pid=""
+		for sock in /run/user/*/pulse/native; do
+			[ -S "$sock" ] || continue
+			uid=${sock#/run/user/}; uid=${uid%%/*}
+			user=$(id -nu "$uid" 2>/dev/null) || continue
+			runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+				pactl subscribe > "$events_fifo" 2>/dev/null &
+			events_pid=$!
+			break
+		done
+	fi
+	# Events arrive on fd 3 while pactl runs; without it fd 3 stays empty and
+	# the read is just the timeout.
+	read -r -t "$IDLE_TIMEOUT" _ <&3 || true
+}
+
+trap 'stop_vi; [ -n "$events_pid" ] && kill "$events_pid" 2>/dev/null; exit 0' INT TERM
 
 setup_mixers
 warm_up
+ensure_speaker_node	# [acer]
 while :; do
 	if spkr_on; then
 		if [ -z "$pid" ]; then
@@ -255,8 +314,10 @@ while :; do
 			tick=$((tick + 1))
 			[ $((tick % 5)) -eq 0 ] && check_vi
 		fi
-	elif [ -n "$pid" ]; then
-		stop_vi
+	else
+		[ -n "$pid" ] && stop_vi
+		idle_wait	# [acer] was: sleep "$POLL" in every state
+		continue
 	fi
-	sleep "$POLL"
+	read -r -t "$POLL" _ <&4 || true	# [acer] fork-free sleep "$POLL"
 done

@@ -103,7 +103,7 @@ let
       # The sound card appears ~11 s after boot; the script exits until then and is
       # restarted every 2 s, which must not hit the default 5-starts-in-10-s limit.
       startLimitIntervalSec = 0;
-      path = with pkgs; [ alsa-utils coreutils gnugrep gnused gawk util-linux pulseaudio ];
+      path = with pkgs; [ alsa-utils coreutils gnugrep gnused gawk util-linux pulseaudio pipewire systemd ];
       environment = {
         CARD_ID = "X1E80100ACERAsp";
         PCM_DEV = "4";    # MultiMedia5 capture (checked in spTopology)
