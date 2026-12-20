@@ -12,6 +12,13 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - Measured with a KMS flip client: `VRR_ENABLED=1` → 48 fps,
   `VRR_ENABLED=0` → 120 fps at the same mode.
 - Brightness goes through the panel backlight; DPMS works.
+- MDP core clock: the 1920-wide mode runs on two layer mixers, and patch 2630 charges
+  the clock per mixer, so the MDP runs at 172 MHz instead of 325 MHz (no underruns at
+  120 Hz, across DPMS cycles or a fullscreen GL soak). `msm.dpu_lm_split_clk=0` turns it
+  off.
+- HDMI (DP2 → DP-to-HDMI bridge): EDID works, no picture yet. See the README and
+  `lab/notes/hdmi-no-signal.md`; `nixos/hdmi-lanes.nix` adds a test boot entry with the
+  other PHY lane order.
 
 ## Audio
 
@@ -19,6 +26,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - DMIC capture (deck array and the lid pair).
 - A high-pass/limiter sink protects the speakers, and an echo-cancel + noise
   suppression virtual source is offered for calls.
+- Patch 2632 makes topology module-config blobs work (size fix, sent in batches), so the
+  DSP speaker-protection module accepts its static calibration. It is not enabled: the
+  VI-sense feedback path is still missing (`lab/notes/dsp-speaker-protection.md`).
 
 ## Camera
 
@@ -36,7 +46,11 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 ## GPU
 
 - Adreno via Mesa: Vulkan and OpenCL (rusticl) work.
-- Iris (video decode/encode) with the Purwa firmware.
+- Iris (video decode/encode) with the Purwa firmware. Encode works at 480p, 720p,
+  1080p and 1366×768 (H.264 and HEVC, 58–70 dB PSNR) with the patched `ffmpeg` from
+  `nixos/iris.nix`; stock ffmpeg crashes above 480p because Iris pads the input height
+  to 32 lines (`lab/notes/test-iris-encode.md`). MP4 output works; MKV output stalls
+  because the encoder has no extradata at header time.
 - `nixos/gpu.nix` adds the OpenCL ICD and the usual diagnostics.
 
 ## NPU / CDSP
@@ -52,6 +66,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - s2idle is the default (`mem_sleep_default=s2idle`).
 - The lid switch is demoted from wake source (it chatters); wake is expected
   from the network.
+- Deep states are reached in s2idle: in a 94 s suspend, CX collapse 68 %, DDR low power
+  73 %, cluster CL5 and the system power domain counted (`lab/notes/drips-residency.md`).
+  USB devices that keep signalling (e.g. a busy USB-A gadget) end the suspend early.
 - ramoops/console-pstore is configured for crash capture.
 
 ## Hibernate

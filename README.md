@@ -44,9 +44,9 @@ All of this was tested on the unit above.
 | Webcam (OV05C10) + libcamera tuning | works |
 | IR camera (HM1092) | partly: streams raw 10-bit mono with working controls; no IR illuminator yet, so it sees nothing indoors |
 | GPU: Mesa/Adreno, Vulkan, OpenCL | works |
-| Video decode/encode (Iris) | works |
+| Video decode/encode (Iris) | works; H.264/HEVC encode at 720p and 1080p through the patched `ffmpeg` that `nixos/iris.nix` installs |
 | NPU / CDSP (FastRPC) at EL1 | works |
-| Suspend (s2idle) | works |
+| Suspend (s2idle) | works; reaches CX collapse and DDR low power (DRIPS), see `lab/notes/drips-residency.md` |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
 | Keyboard backlight (F11 levels, idle auto-off) | works (EC-driven) |
@@ -56,6 +56,16 @@ All of this was tested on the unit above.
 
 Hibernate (S4) is opt-in, see `docs/hibernate.md`. Not supported: the fingerprint
 reader and TPM have no driver here.
+
+Not working yet:
+- **HDMI:** the monitor is detected (EDID) but gets no picture, and the desktop drops to
+  1–2 fps while it is plugged in. The suspected cause is the PHY lane order; the
+  `hdmi-lanes-normal` boot entry has the alternative and still needs a monitor test
+  (`lab/notes/hdmi-no-signal.md`).
+- **Speaker protection with VI feedback:** the DSP protection module can be loaded with
+  its calibration (patch 2632), but the amplifiers' voltage/current feedback path is not
+  wired up, so it is not enabled. The kernel gain caps and the high-pass/limiter sink
+  protect the speakers (`lab/notes/dsp-speaker-protection.md`).
 
 ## Layout
 

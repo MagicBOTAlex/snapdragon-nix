@@ -36,6 +36,15 @@ tested on the Acer Aspire 14 AI.
 | `2652-pinctrl-qcom-spmi-gpio-restore-the-pads-after-hibernation` | Hibernation: restores PMIC GPIO pads Linux configured (the first USB-C retimer's supplies are switched by them). |
 | `2653-spmi-pmic-arb-program-the-interrupt-types-again-after-hibernation` | Hibernation: programs the PMIC interrupt types again and re-enables the SPMI arbiter for unmasked (wakeup) interrupts after a restore; without it the power key can't wake a later s2idle. |
 | `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | Hibernation: restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
+| `2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer` | The MDP core clock is charged per layer mixer and wide planes are split across mixers, so the 2-mixer eDP mode runs at 172 MHz instead of 325 MHz. `msm.dpu_lm_split_clk` (default on, writable at runtime). |
+| `2632-ASoC-qcom-audioreach-fix-module-config-blobs-send-them-to-SP` | Topology module-config blobs: the size was treated as a word count (over-read), and a large blob failed with `-EBUSY` on the GPR channel; it is now bounds-checked and sent in batches of whole params. The speaker-protection modules get their calibration before the operating mode. No shipped topology uses blobs. |
+| `2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd` | **Experiment:** `<DP connector>/force_hpd` in debugfs runs the HPD plug/unplug path by hand (HDMI bring-up without a cable event). |
+
+## ffmpeg
+
+| Patch | What it does |
+|---|---|
+| `ffmpeg/0001-avcodec-v4l2_buffers-copy-only-the-frame-rows-into-packed-buffers` | V4L2 m2m encode: copies only the frame's rows into a driver-padded buffer (Iris reports 1280x736 for 720p). Fixes the SIGSEGV of `h264_v4l2m2m`/`hevc_v4l2m2m` above 480p. Installed as the `ffmpeg` CLI by `nixos/iris.nix`. |
 
 ## Device tree
 
