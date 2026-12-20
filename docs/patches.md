@@ -19,7 +19,10 @@ new entries go at the end unless they have to come earlier. None of the
 patches was in the `linux-src` tree (`jg/ubuntu-qcom-x1e-7.3.3-jg-5`) when the
 list was written, so all of them are `local`.
 
-`kernel/mk-kernel.nix` builds the kernel from that list. The flake exposes it as
+Each entry also says where it is applied (`where`): `"kernel"` entries go into
+the kernel build, `"module:<package>"` entries do not; that package rebuilds
+the in-tree module with them instead (see Replacement modules below).
+`kernel/mk-kernel.nix` builds the kernel from the `"kernel"` entries. The flake exposes it as
 `lib.mkKernel`:
 
 ```nix
@@ -51,7 +54,7 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | `pinctrl` | 2622 | Reading `pinmux-pins` in debugfs oopses again. |
 | `camera` | 2561, 2563 | Both cameras: the CAMSS support for this SoC and the IR camera's Y10 path. The out-of-tree sensor drivers (`ov05c10`, `hm1092`) are left out with the group, since they are of no use without it. |
 | `usb-pm` | 2656 | The USB PHY power domains never power off, which costs idle power. |
-| `battery` | 2570, 2571 | The charge limit cannot be turned off again and the `capacity` attribute is missing. The out-of-tree `qcom-battmgr` (2572) is left out too, so the stock driver loads: the battery's model name has a control character, udev drops its events, and upower's charge limit match no longer applies. |
+| `battery` | 2570, 2571 | The charge limit cannot be turned off again and the `capacity` attribute is missing. The replacement `qcom-battmgr` module (2572) has nothing left to apply and installs nothing, so the stock driver loads: the battery's model name has a control character, udev drops its events, and upower's charge limit match no longer applies. |
 | `hibernate` | 2631, 2633-2654 | Hibernation restore (see `docs/hibernate.md`): display, GPU, video codec, Bluetooth UART, interrupts and wake-up are broken after a restore, a userspace watchdog resets the machine about 30 s after it, and the audio stack cannot be reloaded, which `nixos/hibernate.nix` relies on. 2631 also fixes a NULL dereference when the ADSP restarts. |
 | `input` | 2660 | The Fn key's glitch on the power-key line turns into a power-key press and powers the machine off. `dts/aspire14-pwrkey-quirk.dtso` sets the property this patch reads. |
 | `dts` | none in the kernel | The device-tree patches are built in `modules/dtb.nix` (below) and are not switchable. 2510 and 2511 are listed in `series.nix` for reference only. |
@@ -73,6 +76,11 @@ an earlier failing patch in the same group.
    are now in the kernel source (check `dropWhen`), then enable the group again.
 
 ## Kernel patches
+
+Every entry of `patches/series.nix`, in order. Most of them are no longer applied to
+the kernel itself: the ones listed under Replacement modules below
+(`where = "module:<package>"`) are applied to that driver's replacement module
+instead.
 
 | Patch | Group | What it does |
 |---|---|---|
@@ -125,13 +133,70 @@ the list of local changes, and the DT binding sits next to the source.
 | `ov05c10` | `pkgs/ov05c10` | `ovti,ov05c10` | Front camera sensor driver: AMD's v4 (Pratap Nirujogi, Venkata Narendra Kumar Gutta, Bin Du) with device-tree support added here. |
 | `hm1092` | `pkgs/hm1092` | `himax,hm1092` | IR camera sensor driver: v5 by Ramshouriesh R; local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
 
+### Replacement modules
+
+Some patches only change drivers the kernel builds as modules. Those entries
+have `where = "module:<package>"` in `series.nix` and are not applied to the
+kernel. Instead `kernel/replacement-module.nix` (`mkReplacementModule`) copies
+the driver's directories from the kernel source, applies the kernel's own
+patches for those directories (so the copy is what the in-tree module was
+built from) and then the module's entries, builds the module against the
+kernel's dev output and installs it to `lib/modules/<version>/updates/`.
+depmod prefers `updates/` over `kernel/`, so modprobe loads the replacement,
+and so does the initrd: its module closure is resolved with modprobe on the
+same module tree. Such a patch needs no kernel rebuild and does not hold up a
+kernel bump.
+
+The stock module stays in the kernel as the fallback (the helper checks that
+its option is `=m`). When a patch stops applying, has no hunk in the copied
+directories, or also touches a file outside them, the package prints a
+warning and installs nothing, so the stock module is used; the reason is in
+`share/replacement-modules/<package>.FAILED` in the package output and
+`lab/tools/update check` lists the package as `fallback`. The system build
+does not fail because of it, but the fix is gone until the patch is rebased.
+A disabled group whose patches are all in a replacement module leaves that
+package with nothing to apply; it then installs nothing either
+(`<package>.SKIPPED`). A compile error after the patches applied still fails
+the build.
+
+| Package | Patches | Modules |
+|---|---|---|
+| `pkgs/msm` | 2621, 2624, 2626, 2630 (display), 2641 (hibernate), 2655 (experimental) | `msm` (also in the initrd) |
+| `pkgs/aux-bridge` | 2656 (usb-pm) | `aux-bridge` (also in the initrd) |
+| `pkgs/qcom-audio` | 2661-2667 (audio-vi, Kirill Mitrofanov), 2631, 2643, 2644, 2646, 2648 (hibernate) | `snd-soc-wsa884x`, `snd-soc-wcd938x`, `snd-q6apm`, `q6apm-dai`, `snd-q6dsp-common`, `soundwire-qcom` |
+| `pkgs/qcom-camss` | 2561, 2563 (camera) | `qcom-camss` |
+| `pkgs/qcom-battmgr` | 2570, 2571, 2572 (battery) | `qcom_battmgr` |
+| `pkgs/qcom-iris` | 2650 (hibernate) | `qcom-iris` |
+| `pkgs/qcom-cpucp-mbox` | 2635b (hibernate, the CPUCP half of 2635) | `qcom-cpucp-mbox` |
+| `pkgs/sbsa-gwdt` | 2640 (hibernate) | `sbsa_gwdt` |
+| `pkgs/pm8941-pwrkey` | 2660 (input) | `pm8941-pwrkey` |
+
+The kernel keeps only patches to built-in code: pin control (2622, 2633, 2652),
+the GIC/ITS and PDC (2636-2638, 2642, 2654), the IPCC half of 2635, the geni
+serial driver (2634), the PM and reset cores (2639, 2651), SPMI (2653), the DP
+clocks with the clock core (2649), and Tokor0's write-source-oui.
+
+Verified on botsnap (2026-12-06): every replacement module loads from
+`updates/` (msm and aux-bridge from the initrd), and boot, hibernate,
+suspend-then-hibernate and poweroff work. A fallback is costliest for
+`pm8941-pwrkey` (without 2660 a Fn-key glitch can power the laptop off),
+`qcom-audio` (no speaker protection) and `qcom-battmgr` (charge limit), so
+watch for those in `update check`.
+
+`2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings`: the battery's
+model name is a padded Pascal-style string; without it the name had a control
+character, udev dropped the battery's events and upower's charge-limit match
+failed.
+
+`pm8941-pwrkey` and `sbsa_gwdt` are built as modules (`kernel/mk-kernel.nix`)
+so that their patches could move here.
+
 ### In `patches/` but not in the kernel build
 
 | Patch | Group | Status |
 |---|---|---|
 | `2510-dt-bindings-arm-qcom-Add-the-Acer-Aspire-14-AI-and-16-AI` | dts | Board bindings (Birk Skyum), only for an upstream submission. |
 | `2511-firmware-qcom-scm-Allow-QSEECOM-on-the-Acer-Aspire-14-AI-and-16-AI` | dts | QSEECOM allowlist for these boards (Birk Skyum). Not applied; never run with QSEECOM here. |
-| `2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings` | battery | Applied out of tree by `pkgs/qcom-battmgr`, so it needs no kernel rebuild. |
 | `2620-drm-msm-a6xx-EXPERIMENTAL-enable-IFPC-on-Adreno-X1-45` | experimental | Not applied. IFPC on X1-45, only tried in a one-shot kernel (`lab/notes/gpu-features.md`). |
 | `2623-drm-panel-edp-Add-CSW-MNE007QS3-A` | display | Not applied. The panel works with the conservative fallback timings. |
 | `2625-drm-msm-dp-EXPERIMENTAL-static-low-refresh-modes-for-eDP` | experimental | Not applied. Static low-refresh modes, superseded by 2624/2626; does not apply to the current tree. |

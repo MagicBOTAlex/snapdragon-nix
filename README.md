@@ -147,6 +147,7 @@ kernel/
   build-pkgs.nix    native or cross package set for kernel and modules
   mk-kernel.nix     the kernel derivation, with patch groups switchable
   out-of-tree.nix   the out-of-tree modules for a given kernel
+  replacement-module.nix  rebuilds in-tree modules out of tree with patches
   kernel-trim.nix   generated kernel config trim
 patches/            kernel and device-tree patches
   series.nix        the kernel patch series: order, groups, status
@@ -175,9 +176,11 @@ lab/                bring-up workshop: test notes, measurement tools,
 To bump the kernel, point `linux-src` at the new tag in `flake.nix`, run
 `nix flake update linux-src`, and set `kernelVersion` in `kernel/mk-kernel.nix` to the new
 version. Evaluation fails if `kernelVersion` does not match the source's `Makefile`.
-Patches that no longer apply show up in the kernel build; a group that breaks can be
+Kernel patches that no longer apply show up in the kernel build; a group that breaks can be
 left out with `snapdragon.kernel.disabledPatchGroups` until it is rebased
-(`docs/patches.md`). `lab/tools/update kernel` does these steps and dry-runs every patch
+(`docs/patches.md`). Patches for modular drivers are not in the kernel: they are carried by
+replacement modules, which fall back to the stock module when a patch stops applying, so
+they never stop the build. `lab/tools/update kernel` does these steps and dry-runs every patch
 first (see Updating).
 
 ## Usage
@@ -241,14 +244,19 @@ never commits, pushes or deploys.
   the newest commit of the current ref), then dry-runs every kernel patch on the new source
   in order, Tokor0's first. Each one applies, is already in the source (drop it, see
   `dropWhen` in `patches/series.nix`), or fails; the tool prints the groups to disable until
-  they are rebased. It then dry-runs the DTB patches on a clean tree and builds the device
+  they are rebased. Only the `where = "kernel"` entries go into the kernel; the
+  `module:<package>` entries are dry-run too and listed separately, because a failing one
+  does not stop the build: its replacement module installs nothing and the stock module
+  is used until the patch is rebased. It then dry-runs the DTB patches on a clean tree and builds the device
   tree. Set `kernelVersion` in `kernel/mk-kernel.nix` when it says so. `--no-lock` tests the
   source the lock already has.
 - **nixpkgs**: `lab/tools/update nixpkgs` moves `nixpkgs`, evaluates every check and prints
   the version warnings of the patched programs (`patchedFor`, `docs/patches.md`).
 - **Patched programs**: for each warning, check the patch still does its job and set
   `patchedFor` in the file the warning names.
-- **Build**: `lab/tools/update check`.
+- **Build**: `lab/tools/update check`. A replacement module whose patches did not apply
+  shows as `fallback`, with the reason from its `.FAILED` file; rebase those patches
+  before the update is finished, or the feature they carry is missing.
 - **Test**: `lab/tools/update test` prints the laptop test plan for the new generation
   (`lab/tools/bench`): one-shot boot with the old generation as fallback, `bench check`, one
   hibernate cycle, one suspend-then-hibernate cycle, and a power-off that stays off. Only
