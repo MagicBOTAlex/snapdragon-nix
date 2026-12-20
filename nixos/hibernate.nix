@@ -166,6 +166,9 @@ in
         # "offline"; hibernate-post starts them again. The ADSP is only
         # stopped once nothing from the audio stack is left.
         : > /run/hib-rproc
+        # The DSPs this system has (at EL2 the CDSP node is disabled), so
+        # hibernate-post waits only for those.
+        cat /sys/class/remoteproc/remoteproc*/name > /run/hib-dsps 2>/dev/null || true
         for r in /sys/class/remoteproc/remoteproc*; do
           name=$(cat $r/name)
           [ "$(cat $r/state)" = running ] || continue
@@ -208,7 +211,7 @@ in
       wantedBy = [ "hibernate.target" "hybrid-sleep.target" ];
       after = [ "systemd-hibernate.service" "systemd-hybrid-sleep.service" ];
       unitConfig.DefaultDependencies = false;
-      path = [ pkgs.kmod pkgs.kbd pkgs.systemd ];
+      path = [ pkgs.kmod pkgs.kbd pkgs.systemd pkgs.util-linux pkgs.gawk pkgs.gnused pkgs.gnugrep ];
       serviceConfig.Type = "oneshot";
       script = ''
         log() { echo "$*"; echo "hibernate-post: $*" > /dev/kmsg; }
@@ -232,7 +235,7 @@ in
         while read -r sdev; do
           echo $sdev > /sys/bus/platform/drivers/qcom_smp2p/bind && log "bound $sdev" || log "bind $sdev failed"
         done < /run/hib-smp2p
-        for name in adsp cdsp; do
+        for name in $(cat /run/hib-dsps 2>/dev/null || echo adsp cdsp); do
           st=missing
           for i in $(seq 40); do
             for r in /sys/class/remoteproc/remoteproc*; do
@@ -252,6 +255,30 @@ in
         if [ -s /run/hib-audio ]; then
           tac /run/hib-audio | while read -r m; do modprobe "$m" || log "modprobe $m failed"; done
           log "audio modules loaded"
+
+          # The card went away under the users' PipeWire (the unbind in
+          # hibernate-pre) and came back as a new device. PipeWire does not
+          # always recover: WirePlumber saves "off" as the card's profile
+          # (no sinks, also after later reboots), or PipeWire keeps streams
+          # on the vanished PCMs and stops answering ("Protocol error").
+          # Both seen with suspend-then-hibernate, where user sessions keep
+          # running through the hooks. Once the card is back, drop a saved
+          # "off" and restart each logged-in user's audio stack.
+          for i in $(seq 50); do [ -e /sys/class/sound/card0 ] && break; sleep 0.2; done
+          for d in /run/user/*; do
+            uid=''${d##*/}
+            user=$(awk -F: -v u="$uid" '$3 == u { print $1 }' /etc/passwd)
+            home=$(awk -F: -v u="$uid" '$3 == u { print $6 }' /etc/passwd)
+            [ -n "$user" ] || continue
+            systemctl --user -M "$user@" is-active --quiet pipewire.service || continue
+            f=$home/.local/state/wireplumber/default-profile
+            if [ -f "$f" ] && grep -q '^alsa_card\..*=off$' "$f"; then
+              runuser -u "$user" -- sed -i '/^alsa_card\..*=off$/d' "$f"
+              log "dropped the saved 'off' card profile of $user"
+            fi
+            systemctl --user -M "$user@" restart pipewire.service pipewire-pulse.service wireplumber.service \
+              && log "audio stack restarted for $user"
+          done
         fi
 
         modprobe hci_uart && log "hci_uart loaded" || log "hci_uart load failed"
