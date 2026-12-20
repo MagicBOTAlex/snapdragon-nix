@@ -1,22 +1,21 @@
-# npu-keepawake: holds a CDSP sleep-latency vote from a long-lived unsigned
-# user PD (via the DSP-side libbenchmark_skel.so from Acer's CDSP package), so
-# the CDSP stays out of deep power collapse. EL2 workaround experiment for the
-# sleep_statsi.c:537 "Bad wakeup delta" crash, see notes/el2-npu-2.md.
-{ lib, stdenv, fastrpc }:
+# npu-keepawake: pings the static DSP utilities handle (FastRPC handle 2,
+# method 0) every 16 ms so the CDSP never sees an idle window long enough for
+# the LPR solver to enter deep power collapse. It creates no user PD and holds
+# no HVX/DCVS/clock vote, so other FastRPC clients are unaffected (verified on
+# EL1: 2000 pings + 3 concurrent fastrpc_test sessions all pass). EL2
+# workaround for the sleep_statsi.c:537 "Bad interrupt latency delta" crash.
+{ lib, stdenv }:
 
 stdenv.mkDerivation {
   pname = "npu-keepawake";
-  version = "0.1";
+  version = "0.4";
 
   src = ./npu-keepawake.c;
   dontUnpack = true;
 
-  buildInputs = [ fastrpc ];
-
   buildPhase = ''
     runHook preBuild
-    $CC -O2 -Wall -Wextra -Werror -I${fastrpc}/include -I${fastrpc}/include/fastrpc \
-      -o npu-keepawake $src -L${fastrpc}/lib -lcdsprpc -Wl,-rpath,${fastrpc}/lib
+    $CC -O2 -Wall -Wextra -Werror -o npu-keepawake $src
     runHook postBuild
   '';
 
@@ -27,7 +26,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Keep the Snapdragon X CDSP out of deep power collapse (sleep-latency vote)";
+    description = "Keep the Snapdragon X CDSP out of deep power collapse (stateless utilities ping)";
     license = lib.licenses.mit;
     platforms = [ "aarch64-linux" ];
     mainProgram = "npu-keepawake";

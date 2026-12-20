@@ -1,0 +1,290 @@
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -11,6 +11,11 @@
+ #include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/interrupt.h>
++#include <linux/elf.h>
++#include <linux/hrtimer.h>
++#include <linux/interconnect.h>
++#include <linux/ktime.h>
++#include <linux/io.h>
+ #include <linux/iommu.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -51,6 +56,7 @@
+ static const char * const el2_pas_capable_compats[] = {
+ 	"qcom,hamoa-iot-evk",
+ 	"qcom,glymur",
++	"qcom,x1p42100",
+ 	NULL,
+ };
+ 
+@@ -120,6 +126,12 @@
+ 
+ 	void __iomem *mem_region;
+ 
++	/* AP->CDSP IPCC doorbell keepalive (EL2 attach only) */
++	void __iomem *ipcc;
++	struct hrtimer db_timer;
++	u32 db_hwirq;
++	u32 db_ms;
++
+ 	size_t mem_size;
+ 	size_t dtb_mem_size;
+ 	size_t region_assign_size[MAX_ASSIGN_COUNT];
+@@ -145,6 +157,10 @@
+ {
+ 	const char * const *compat;
+ 
++	/* Board opt-out: keep the attach-only path even on a capable SoC. */
++	if (of_property_read_bool(of_root, "qcom,el2-attach-only"))
++		return false;
++
+ 	for (compat = el2_pas_capable_compats; *compat; compat++)
+ 		if (of_machine_is_compatible(*compat))
+ 			return true;
+@@ -304,6 +320,146 @@
+ 	return ret;
+ }
+ 
++/*
++ * At EL1 Gunyah's PILSubsys bring_up does three things after auth_and_reset:
++ * clock setup (GCC + the QDSP6SS clock-source block), the QDSP6SS reset
++ * vector, and the core clock/halt enable.  With Linux at EL2 nobody does any
++ * of it, so the core stays halted and the ready IRQ never comes.  Reproduce
++ * the same plain-MMIO sequence, gated on DT properties so it can be enabled
++ * per DSP (only the CDSP path is implemented).
++ */
++static void qcom_pas_rmw(void __iomem *base, u32 off, u32 mask, u32 val)
++{
++	u32 v = readl(base + off);
++
++	writel((v & ~mask) | (val & mask), base + off);
++}
++
++static int qcom_pas_clk_poll(void __iomem *base, u32 off, u32 mask)
++{
++	int i;
++
++	for (i = 0; i < 1000; i++) {
++		if ((readl(base + off) & mask) == mask)
++			return 0;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++static void qcom_pas_bring_up(struct qcom_pas *pas, struct rproc *rproc)
++{
++	struct device_node *np = pas->dev->of_node;
++	void __iomem *gcc, *clk, *qdsp;
++	u32 addr, off, v, br;
++	u64 entry = rproc->bootaddr;
++	int i;
++
++	if (!is_hyp_mode_available())
++		return;
++
++	off = 0;
++	if (of_property_read_u32(np, "qcom,rst-evb", &addr))
++		return;
++	dev_info(pas->dev, "QDSP6SS step0 enter (entry %llx)\n", (unsigned long long)entry);
++	off = addr & ~PAGE_MASK;
++
++	/* qcom_pas_load() does not use the ELF loader, so bootaddr is 0 */
++	if (!entry && pas->firmware && pas->firmware->size >= sizeof(struct elf32_hdr)) {
++		const struct elf32_hdr *ehdr = (const void *)pas->firmware->data;
++
++		if (!memcmp(ehdr->e_ident, ELFMAG, SELFMAG) &&
++		    ehdr->e_ident[EI_CLASS] == ELFCLASS32)
++			entry = ehdr->e_entry;
++	}
++	if (!entry)
++		return;
++
++	/* Gunyah ClockSetup(8,3), CDSP instance (GCC + QDSP6SS clock sources) */
++	if (of_property_read_bool(np, "qcom,clock-setup")) {
++		gcc = devm_ioremap(pas->dev, 0x00145000, 0x1000);
++		clk = devm_ioremap(pas->dev, 0x32008000, 0x1000);
++		if (!gcc || !clk)
++			goto rst;
++
++		dev_info(pas->dev, "QDSP6SS step1 gcc+45008\n");
++		qcom_pas_rmw(gcc, 0x8, 1, 1);
++		if (qcom_pas_clk_poll(gcc, 0x8, 2)) {
++			/* Turing CC is unclocked; a read there would hang the NoC. */
++			dev_info(pas->dev,
++				 "QDSP6SS gcc+45008 bit1 never set (%08x), skipping Turing clocks\n",
++				 readl(gcc + 0x8));
++			goto rst;
++		}
++		dev_info(pas->dev, "QDSP6SS step2 gcc done (%08x)\n", readl(gcc + 0x8));
++		if (of_property_read_bool(np, "qcom,clock-gate-only")) {
++			dev_info(pas->dev, "QDSP6SS gate-only: skipping Turing CC block\n");
++			goto rst;
++		}
++		dev_info(pas->dev, "QDSP6SS step3 clk map ok\n");
++		qcom_pas_rmw(clk, 0x404, 2, 2);
++		qcom_pas_rmw(clk, 0x220, 2, 2);
++		qcom_pas_rmw(clk, 0x22c, 2, 2);
++		dev_info(pas->dev, "QDSP6SS step4 clk 404/220/22c done\n");
++		qcom_pas_rmw(clk, 0x418, 1, 1);
++		qcom_pas_clk_poll(clk, 0x418, 2);
++		dev_info(pas->dev, "QDSP6SS step5 418 done\n");
++		{
++			void __iomem *clk2 = devm_ioremap(pas->dev, 0x32018000, 0x1000);
++
++			if (clk2)
++				qcom_pas_rmw(clk2, 0x34, 1, 0);
++		}
++		dev_info(pas->dev, "QDSP6SS step6 18034 done\n");
++		qcom_pas_rmw(clk, 0x418, 1, 0);
++		qcom_pas_rmw(clk, 0x394, 1, 1);
++		qcom_pas_clk_poll(clk, 0x394, 2);
++		dev_info(pas->dev, "QDSP6SS step7 394 done\n");
++		qcom_pas_rmw(clk, 0x80, 1, 0);
++		for (i = 0; i < 1000; i++) {
++			if (!(readl(clk + 0x80) & 0x80000000))
++				break;
++			udelay(1);
++		}
++		dev_info(pas->dev, "QDSP6SS step8 80 poll done\n");
++		qcom_pas_rmw(clk, 0x80, 0x800, 0x800);
++		qcom_pas_rmw(clk, 0x80, 1, 1);
++		dev_info(pas->dev, "QDSP6SS step9 setup done\n");
++	}
++
++rst:
++	qdsp = devm_ioremap(pas->dev, addr & PAGE_MASK, PAGE_SIZE);
++	if (!qdsp)
++		return;
++
++	dev_info(pas->dev, "QDSP6SS step10 qdsp map ok\n");
++	v = readl(qdsp + off);
++	v = (v & 0xf000000f) | (u32)(((entry >> 8) & 0xffffff) << 4);
++	writel(v, qdsp + off);
++	dsb(sy);
++
++	/* Gunyah ClockEnable(8,3): release halt, enable the core clock branch */
++	if (!of_property_read_u32(np, "qcom,boot-branch", &br)) {
++		dev_info(pas->dev, "QDSP6SS step11 enable 1c/404\n");
++		writel(0, qdsp + 0x1c);
++		writel(1, qdsp + 0x404);
++		dev_info(pas->dev, "QDSP6SS step12 poll 408\n");
++		for (i = 0; i < 20000; i++) {
++			if (readl(qdsp + 0x408))
++				break;
++			udelay(5);
++		}
++		qcom_pas_rmw(qdsp, br, 1, 1);
++		dsb(sy);
++		dev_info(pas->dev, "QDSP6SS enable: 1c=%08x 404=%08x 408=%08x branch %04x=%08x\n",
++			 readl(qdsp + 0x1c), readl(qdsp + 0x404),
++			 readl(qdsp + 0x408), br, readl(qdsp + br));
++	}
++
++	dev_info(pas->dev, "QDSP6SS RST_EVB %08x = %08x (entry %08llx)\n",
++		 addr, v, (unsigned long long)entry);
++}
++
+ static int qcom_pas_start(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -368,6 +524,8 @@
+ 		goto unmap_carveout;
+ 	}
+ 
++	qcom_pas_bring_up(pas, rproc);
++
+ 	ret = qcom_q6v5_wait_for_start(&pas->q6v5, msecs_to_jiffies(5000));
+ 	if (ret == -ETIMEDOUT) {
+ 		dev_err(pas->dev, "start timed out\n");
+@@ -419,6 +577,15 @@
+ {
+ 	struct qcom_pas *pas = container_of(q6v5, struct qcom_pas, q6v5);
+ 
++	/*
++	 * EL2 attach-only: the attach code took cx/mxc/nsp + ICC votes and must
++	 * keep them; dropping the rails/clocks under the running DSP is what the
++	 * sleep_statsi.c:537 fatal lines up with.  At EL1 (Gunyah) keep the
++	 * normal handover behaviour.
++	 */
++	if (is_hyp_mode_available())
++		return;
++
+ 	if (pas->px_supply)
+ 		regulator_disable(pas->px_supply);
+ 	if (pas->cx_supply)
+@@ -469,9 +636,50 @@
+ 	return ret;
+ }
+ 
++static enum hrtimer_restart qcom_pas_db_timer(struct hrtimer *t)
++{
++	struct qcom_pas *pas = container_of(t, struct qcom_pas, db_timer);
++
++	/* Ring the CDSP glink doorbell (no payload): wakes it from chip_sleep. */
++	writel(pas->db_hwirq, pas->ipcc + 0x0c);
++	hrtimer_forward_now(t, ms_to_ktime(pas->db_ms));
++	return HRTIMER_RESTART;
++}
++
+ static int qcom_pas_attach_running(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
++	struct device_node *np = pas->dev->of_node;
++	int ret;
++
++	/*
++	 * Vote the interconnect path (needed for the DSP's glink init) but do
++	 * not touch the genpd corners: any post-attach corner write disturbs the
++	 * running NSP.  The corners UEFI voted are kept by rpmhpd's
++	 * qcom,keep-uefi-corners (patch 2663).
++	 */
++	ret = icc_set_bw(pas->q6v5.path, UINT_MAX, UINT_MAX);
++	if (ret)
++		dev_warn(pas->dev, "attach: icc_set_bw failed: %d\n", ret);
++
++	/*
++	 * The CDSP power-collapses as soon as its idle window reaches ~23 ms and
++	 * fatals in sleep_statsi.c:537 on a late wake.  Userspace cannot sustain
++	 * the needed <20 ms activity, but a kernel timer can: ring the IPCC
++	 * AP->CDSP glink signal every qcom,doorbell-ms milliseconds (DT gated).
++	 */
++	if (!of_property_read_u32(np, "qcom,doorbell-ms", &pas->db_ms) && pas->db_ms) {
++		pas->ipcc = devm_ioremap(pas->dev, 0x00408000, 0x1000);
++		if (pas->ipcc) {
++			pas->db_hwirq = (6 << 16) | 0;   /* <&ipcc 6 0> = glink */
++			hrtimer_setup(&pas->db_timer, qcom_pas_db_timer,
++				      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++			hrtimer_start(&pas->db_timer, ms_to_ktime(pas->db_ms),
++				      HRTIMER_MODE_REL);
++			dev_info(pas->dev, "doorbell keepalive every %u ms\n",
++				 pas->db_ms);
++		}
++	}
+ 
+ 	return qcom_q6v5_attach(&pas->q6v5);
+ }
+@@ -1031,9 +1239,18 @@
+ 	qcom_add_ssr_subdev(rproc, &pas->ssr_subdev, desc->ssr_name);
+ 
+ 	if (use_pas && pas->pas_ctx) {
+-		pas->pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu;
++		/*
++		 * At EL1 Gunyah's PILSubsys creates the SHM bridge over the
++		 * carveout before auth_and_reset.  With Linux at EL2 there is no
++		 * Gunyah, so the bridge has to come from here, exactly as it does
++		 * for the platforms that set needs_tzmem or describe an iommu.
++		 */
++		pas->pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu ||
++					  is_hyp_mode_available();
+ 		if (pas->dtb_pas_id && pas->dtb_pas_ctx)
+-			pas->dtb_pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu;
++			pas->dtb_pas_ctx->use_tzmem = desc->needs_tzmem ||
++						     rproc->has_iommu ||
++						     is_hyp_mode_available();
+ 	}
+ 
+ 	if (desc->early_boot || !use_pas)

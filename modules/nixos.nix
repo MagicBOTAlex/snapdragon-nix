@@ -76,6 +76,7 @@ in
 
       config = {
         hardware.deviceTree.dtbSource = dtb;
+        aspire.el2.dtb = lib.mkDefault flakeConfig.flake.packages.${system}.dtb-el2;
         boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor kernel');
         boot.extraModulePackages = modules';
         warnings = lib.optional (disabled != [ ])

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Mon, 7 Dec 2026 17:35:00 +0100
+Subject: [PATCH] dtb: also start remoteprocs tagged qcom,qebspil-start
+
+Some EL2 configurations want qebspil to bring a remoteproc up (so the
+TZ/Gunyah clock, reset-vector and rail bring-up runs before Secure
+Launch) while the OS itself starts it again through PAS at the right
+time.  Start nodes that carry qcom,qebspil-start even when
+qcom,broken-reset is intentionally absent.  The default EL1 DTB has
+neither property, so qebspil stays inert there.
+
+Signed-off-by: Kirill Mitrofanov <kmitrqq@gmail.com>
+---
+ src/dtb.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/dtb.c b/src/dtb.c
+--- a/src/dtb.c
++++ b/src/dtb.c
+@@ -140,7 +140,9 @@ EFI_STATUS dtb_enumerate_rprocs(const void *dtb)
+ 		if (!lkfdt_node_is_available(dtb, node))
+ 			continue;
+ 
+-		if (!QEBSPIL_ALWAYS_START && !fdt_getprop(dtb, node, "qcom,broken-reset", NULL))
++		if (!QEBSPIL_ALWAYS_START &&
++		    !fdt_getprop(dtb, node, "qcom,broken-reset", NULL) &&
++		    !fdt_getprop(dtb, node, "qcom,qebspil-start", NULL))
+ 			continue;
+ 
+ 		type = dtb_find_pil_type(dtb, node);
+-- 
+2.56.0
+

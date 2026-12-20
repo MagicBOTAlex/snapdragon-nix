@@ -28,6 +28,11 @@ stdenv.mkDerivation {
     # also carried by n1c0la84/book4-edge-linux install/el2/. Same AOSS QMP
     # (0x0c300000) and IPCC (0x00408000) addresses on x1p42100 (hamoa.dtsi).
     ./0001-pil-send-AOSS-load_state-off-on-before-starting-ADSP.patch
+    # Start remoteprocs tagged qcom,qebspil-start even without
+    # qcom,broken-reset.  The EL2 CDSP uses this so qebspil performs the
+    # Gunyah/TZ clock and rail bring-up, while Linux still starts it via PAS
+    # later (qcom,broken-reset deliberately absent).
+    ./0002-dtb-also-start-qcom-qebspil-start-rprocs.patch
   ];
 
   depsBuildBuild = [ buildPackages.stdenv.cc ];

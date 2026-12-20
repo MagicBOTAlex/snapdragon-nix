@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Mon, 7 Dec 2026 18:30:00 +0100
+Subject: [PATCH] remoteproc: q6v5_pas: restart the qebspil-authenticated DSP via MMIO
+
+At EL2 the CDSP is started by qebspil before Linux boots, so its
+boot-completion wake lands ~5 s later and fatals in sleep_statsi.c:537.
+A second TZ auth_and_reset can move that wake after fastrpc is up, but
+the second auth gates the QDSP6SS block and the ClockEnable read there
+hangs the NoC.
+
+Instead, reset the already-authenticated image from the attach path:
+QDSP6SS_RESET (stop + core reset) -> RST_EVB -> release reset + core
+clock branch.  All QDSP6SS accesses are posted writes except the RST_EVB
+read, which is in the always-on part, so an unclocked block cannot hang
+the SoC.  Gated by qcom,mmio-reset + qcom,rst-evb; no-op otherwise.
+
+Signed-off-by: Kirill Mitrofanov <kmitrqq@gmail.com>
+---
+ drivers/remoteproc/qcom_q6v5_pas.c | 56 ++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -646,6 +646,62 @@
+ 	return HRTIMER_RESTART;
+ }
+ 
++/*
++ * Restart the already-authenticated image that qebspil loaded, without a
++ * second TZ auth_and_reset.  The second auth gates the QDSP6SS block and the
++ * ClockEnable reads then hang the NoC; this path uses posted writes only (the
++ * one read, RST_EVB, is in the always-on part).  Gated by qcom,mmio-reset.
++ */
++static void qcom_pas_mmio_reset(struct qcom_pas *pas, struct rproc *rproc)
++{
++	struct device_node *np = pas->dev->of_node;
++	const struct firmware *fw = NULL;
++	void __iomem *qdsp;
++	u32 addr, off, v, entry = rproc->bootaddr;
++
++	if (!of_property_read_bool(np, "qcom,mmio-reset"))
++		return;
++	if (of_property_read_u32(np, "qcom,rst-evb", &addr))
++		return;
++
++	if (!entry && rproc->firmware &&
++	    !request_firmware(&fw, rproc->firmware, pas->dev) &&
++	    fw->size >= sizeof(struct elf32_hdr)) {
++		const struct elf32_hdr *ehdr = (const void *)fw->data;
++
++		if (!memcmp(ehdr->e_ident, ELFMAG, SELFMAG) &&
++		    ehdr->e_ident[EI_CLASS] == ELFCLASS32)
++			entry = ehdr->e_entry;
++	}
++	if (fw)
++		release_firmware(fw);
++	if (!entry)
++		return;
++
++	off = addr & ~PAGE_MASK;
++	qdsp = devm_ioremap(pas->dev, addr & PAGE_MASK, PAGE_SIZE);
++	if (!qdsp)
++		return;
++
++	dev_info(pas->dev, "MMIO reset: entry %llx\n", (unsigned long long)entry);
++
++	/* QDSP6SS_RESET: assert stop + core reset, then program RST_EVB. */
++	writel(0x3, qdsp + 0x14);
++	udelay(10);
++	v = readl(qdsp + off);
++	v = (v & 0xf000000f) | (u32)(((entry >> 8) & 0xffffff) << 4);
++	writel(v, qdsp + off);
++	dsb(sy);
++
++	/* Release reset and re-enable the core clock branch (posted writes). */
++	writel(0, qdsp + 0x14);
++	writel(0, qdsp + 0x1c);
++	writel(1, qdsp + 0x404);
++	udelay(100);
++	writel(1, qdsp + 0x3f8);
++	dsb(sy);
++}
++
+ static int qcom_pas_attach_running(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -681,6 +737,8 @@
+ 		}
+ 	}
+ 
++	qcom_pas_mmio_reset(pas, rproc);
++
+ 	return qcom_q6v5_attach(&pas->q6v5);
+ }
+ 

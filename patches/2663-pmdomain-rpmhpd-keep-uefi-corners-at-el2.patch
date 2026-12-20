@@ -1,0 +1,29 @@
+--- a/drivers/pmdomain/qcom/rpmhpd.c
++++ b/drivers/pmdomain/qcom/rpmhpd.c
+@@ -1207,6 +1207,26 @@
+ 		if (!pd)
+ 			continue;
+ 
++		/*
++		 * EL2 without Gunyah: cx/mxc/nsp gate the running DSPs.  Either
++		 * keep the corners UEFI/qebspil voted, or force them to max; never
++		 * drop them to corner 0 under a running CDSP (sleep_statsi.c:537).
++		 */
++		if (!strcmp(pd->res_name, "cx") || !strcmp(pd->res_name, "mxc") ||
++		    !strcmp(pd->res_name, "nsp")) {
++			pd->state_synced = true;
++			if (of_property_read_bool(dev->of_node,
++						  "qcom,force-max-corners")) {
++				ret = rpmhpd_aggregate_corner(pd, pd->level_count - 1);
++				if (ret)
++					dev_err(dev, "failed to sync %s\n", pd->res_name);
++				continue;
++			}
++			if (of_property_read_bool(dev->of_node,
++						  "qcom,keep-uefi-corners"))
++				continue;
++		}
++
+ 		pd->state_synced = true;
+ 		if (pd->enabled)
+ 			corner = max(pd->corner, pd->enable_corner);

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Mon, 7 Dec 2026 17:35:00 +0100
+Subject: [PATCH] remoteproc: q6v5_pas: let qcom,broken-reset select attach at EL2
+
+On an EL2 PAS-capable platform qcom_pas_probe() currently rejects
+qcom,broken-reset outright and forces PAS for every unused DSP.  That
+makes it impossible to keep one DSP on the attach path (the ADSP, which
+is stable) while starting another through PAS (the CDSP, which has to be
+started after the AP is up so its boot-completion wake is not a late
+wake).
+
+Make qcom,broken-reset mean "attach to the already-running DSP" even when
+the machine is PAS-capable, and keep refusing the attach path at EL1.
+This is a no-op for existing users: on an EL2 PAS-capable platform
+without broken-reset use_pas is unchanged, and at EL1 use_pas is
+unchanged.
+
+Signed-off-by: Kirill Mitrofanov <kmitrqq@gmail.com>
+---
+ drivers/remoteproc/qcom_q6v5_pas.c | 22 ++++++----------------
+ 1 file changed, 6 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -897,22 +897,17 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	broken_reset = device_property_read_bool(&pdev->dev, "qcom,broken-reset");
+ 
+ 	/* PAS is usable at EL2 only on platforms whose TZ firmware supports it. */
+-	use_pas = pas_avail && scm_avail && (!in_el2 || el2_pas_capable);
++	use_pas = pas_avail && scm_avail && (!in_el2 || el2_pas_capable) &&
++		  !broken_reset;
+ 
+ 	dev_info(&pdev->dev,
+ 		 "pas_avail=%d scm_avail=%d in_el2=%d el2_pas_capable=%d use_pas=%d broken_reset=%d\n",
+ 		 pas_avail, scm_avail, in_el2, el2_pas_capable, use_pas, broken_reset);
+ 
+-	if (el2_pas_capable && broken_reset) {
+-		dev_err(&pdev->dev,
+-			"qcom,broken-reset set on EL2 PAS-capable platform\n");
+-		return -EINVAL;
+-	}
+-
+ 	if (!use_pas && !broken_reset)
+ 		return -EPROBE_DEFER;
+ 
+-	if (!use_pas && !(in_el2 && !el2_pas_capable)) {
++	if (!use_pas && !in_el2) {
+ 		dev_err(&pdev->dev,
+ 			"non-PAS path only valid for EL2 on non-capable platforms\n");
+ 		return -EINVAL;
+-- 
+2.56.0
+

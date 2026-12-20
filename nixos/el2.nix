@@ -26,42 +26,51 @@ let
   fwDir = "qcom/x1p42100/ACER/A14-11M";
   dspFw = [ "qcadsp8380.mbn" "adsp_dtbs.elf" "qccdsp8380.mbn" "cdsp_dtbs.elf" ];
   dtbName = "qcom/x1p42100-acer-aspire-14-ai-el2.dtb";
-  npuKeepAwake = pkgs.callPackage ../pkgs/npu-keepawake {
-    fastrpc = pkgs.callPackage ../pkgs/fastrpc.nix { };
-  };
+  npuKeepAwake = pkgs.callPackage ../pkgs/npu-keepawake { };
 in
 {
   options.aspire.el2 = {
     enable = lib.mkEnableOption "the opt-in EL2/KVM boot entry (slbounce + qebspil)";
     dtb = lib.mkOption {
       type = lib.types.package;
-      description = "Package with ${dtbName} (the A14 DTB + x1-el2.dtso).";
+      description = "Package with ${dtbName} (the A14 DTB + x1-el2.dtso + x1-el2-sleep.dtso; the flake's dtb-el2 by default).";
     };
     slbounce = lib.mkOption {
       type = lib.types.package;
+      default = pkgs.callPackage ../pkgs/slbounce { };
+      defaultText = lib.literalExpression "pkgs.callPackage ../pkgs/slbounce { }";
       description = "slbounce build providing slbounceaa64.efi.";
     };
     qebspil = lib.mkOption {
       type = lib.types.package;
+      default = pkgs.callPackage ../pkgs/qebspil { };
+      defaultText = lib.literalExpression "pkgs.callPackage ../pkgs/qebspil { }";
       description = "qebspil build providing qebspilaa64.efi.";
     };
     tcblaunch = lib.mkOption {
-      type = lib.types.path;
+      type = lib.types.nullOr lib.types.path;
+      default =
+        let fw = config.snapdragon.firmware.path; in
+        if fw != null && builtins.pathExists (fw + "/el2/tcblaunch.exe") then fw + "/el2/tcblaunch.exe" else null;
+      defaultText = lib.literalExpression "snapdragon.firmware.path + \"/el2/tcblaunch.exe\" if it exists";
       description = ''
         Microsoft-signed tcblaunch.exe copied from the Windows partition
         (C:\Windows\System32). Proprietary: kept out of git. Newer builds lack
         the error path slbounce relies on; test with sltest.efi first.
+        10.0.26100.3476 (this laptop's) works.
       '';
     };
     npuKeepAwake = {
       enable = lib.mkOption {
         type = lib.types.bool;
-        default = true;
+        default = false;
         description = ''
-          In the el2 specialisation only: run npu-keepawake as a service. It holds
-          a CDSP sleep-latency vote from a long-lived unsigned user PD so the CDSP
-          stays out of deep power collapse (experiment against the EL2
-          sleep_statsi.c:537 "Bad wakeup delta" crash).
+          In the el2 specialisation only: run npu-keepawake as a service. It
+          pings the static CDSP utilities handle every 16 ms so the CDSP stays
+          out of deep power collapse without holding a user PD (experiment
+          against the EL2 sleep_statsi.c:537 "Bad interrupt latency delta"
+          crash; off by default since the EL2 DTB carries x1-el2-sleep, the
+          suspected real cause).
           Runtime off switch: systemctl stop npu-keepawake.
         '';
       };
@@ -69,6 +78,14 @@ in
         type = lib.types.ints.between 10 65535;
         default = 10;
         description = "CDSP sleep-latency vote in microseconds.";
+      };
+      busyMs = lib.mkOption {
+        type = lib.types.ints.between 0 1000;
+        default = 0;
+        description = ''
+          Ping the CDSP every N ms (one invoke on the static DSP utilities
+          handle; no user PD, no HVX). 0 falls back to the 16 ms default.
+        '';
       };
     };
     dspFirmware = lib.mkOption {
@@ -78,6 +95,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [{
+      assertion = cfg.tcblaunch != null;
+      message = "aspire.el2.enable needs aspire.el2.tcblaunch (or <snapdragon.firmware.path>/el2/tcblaunch.exe).";
+    }];
     boot.loader.systemd-boot.extraFiles = {
       "EFI/systemd/drivers/slbounceaa64.efi" = "${cfg.slbounce}/slbounceaa64.efi";
       "EFI/systemd/drivers/qebspilaa64.efi" = "${cfg.qebspil}/qebspilaa64.efi";
@@ -116,19 +137,36 @@ in
 
       systemd.services.npu-keepawake = lib.mkIf cfg.npuKeepAwake.enable {
         description = "Hold a CDSP sleep-latency vote (EL2 NPU workaround)";
-        wantedBy = [ "multi-user.target" ];
-        after = [ "dev-fastrpc\\x2dcdsp.device" ];
-        wants = [ "dev-fastrpc\\x2dcdsp.device" ];
+        # sysinit, not multi-user: the CDSP can crash ~1.8 s after attach, so
+        # the vote has to be in before sysinit.target completes.  Drop the
+        # default service dependencies (which would order us *after*
+        # sysinit.target) and order us before the target instead, so this
+        # binary is already spinning on /dev/fastrpc-cdsp while the CDSP is
+        # still probing and pings it on the first open that can succeed.
+        wantedBy = [ "sysinit.target" ];
+        before = [ "sysinit.target" ];
+        unitConfig.DefaultDependencies = false;
         environment.ADSP_LIBRARY_PATH = "/etc/qcom/dsp/cdsp";
         serviceConfig = {
           Type = "exec";
-          ExecStart = "${npuKeepAwake}/bin/npu-keepawake -l ${toString cfg.npuKeepAwake.latencyUs}";
+          ExecStart = "${npuKeepAwake}/bin/npu-keepawake -l ${toString cfg.npuKeepAwake.latencyUs}"
+            + lib.optionalString (cfg.npuKeepAwake.busyMs > 0)
+                " -b ${toString cfg.npuKeepAwake.busyMs}";
           User = "root";
           SupplementaryGroups = [ "fastrpc" ];
-          # A crashed CDSP can't be restarted at EL2; don't loop.
-          Restart = "no";
+          # Keep the ping alive across transient FastRPC errors; a dead CDSP
+          # makes the unit fail its first invoke and systemd retries.
+          Restart = "always";
+          RestartSec = 1;
         };
       };
+      # The NPU profile service (npu-profile) is pulled into multi-user.target
+      # and Wants/After=dev-fastrpc-cdsp.device.  The CDSP is disabled in this
+      # specialisation, so the device never appears: the start job waits and
+      # holds multi-user/graphical targets, so SDDM runs but Plasma never
+      # starts (seen on gen 172, 2026-12-07).  Disable it here; EL1 keeps the
+      # working NPU profile.
+      systemd.services.npu-load.enable = false;
       systemd.services.el2-apss-watchdog = {
         description = "Load qcom_wdt (APSS watchdog) when running at EL2";
         wantedBy = [ "sysinit.target" ];

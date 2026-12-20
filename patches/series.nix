@@ -370,6 +370,53 @@
         group = "input";
         why = "The Fn key's glitch on KPDPWR became a synthetic power-key press and powered the machine off (needs dts/aspire14-pwrkey-quirk.dtso).";
       }
+    ]
+    ++ [
+      {
+        name = "remoteproc-q6v5-pas-allow-pas-at-el2-on-x1p42100";
+        file = ./2661-remoteproc-q6v5-pas-allow-PAS-at-EL2-on-x1p42100.patch;
+        group = "experimental";
+        where = "kernel";
+        upstream = "local";
+        dropWhen = "qcom,x1p42100 is in el2_pas_capable_compats upstream";
+        why = "EL2 only: provides the PAS path (compat list, EL2 SHM bridge, QDSP6SS RST_EVB and the Gunyah bring-up sequence) plus a qcom,el2-attach-only root opt-out. The shipped EL2 DTB uses the opt-out (attach-only, the configuration that boots); the PAS path is described in docs/el2.md.";
+      }
+      {
+        name = "pmdomain-rpmhpd-keep-uefi-corners-at-el2";
+        file = ./2663-pmdomain-rpmhpd-keep-uefi-corners-at-el2.patch;
+        group = "experimental";
+        where = "kernel";
+        upstream = "local";
+        dropWhen = "the EL2 DSP corner vote is handled elsewhere";
+        why = "EL2 attach-only: rpmhpd_sync_state() drops cx/mxc/nsp to corner 0 because Linux has no consumer, pulling the floor from under the already-running CDSP (sleep_statsi.c:537). The DT property qcom,keep-uefi-corners preserves the corners UEFI/qebspil voted.";
+      }
+      {
+        name = "remoteproc-q6v5-skip-handover-irq-on-attach";
+        file = ./2662-remoteproc-q6v5-skip-handover-irq-on-attach.patch;
+        group = "experimental";
+        where = "kernel";
+        upstream = "local";
+        dropWhen = "upstream q6v5 no longer arms the handover IRQ when attaching";
+        why = "EL2 attach-only: keep serving the DSP handover event (the CDSP needs it to bring up glink/fastrpc) but do not drop the ICC vote the attach path took (qcom_pas_handover() is skipped at EL2). Removes the sleep_statsi.c:537 late-wake trigger.";
+      }
+      {
+        name = "remoteproc-q6v5-pas-let-broken-reset-select-attach-at-el2";
+        file = ./2668-remoteproc-q6v5-pas-let-broken-reset-select-attach-at.patch;
+        group = "experimental";
+        where = "kernel";
+        upstream = "local";
+        dropWhen = "the per-DSP attach/PAS split is handled upstream";
+        why = "EL2 CDSP experiment: qcom,broken-reset selects the attach path even on an EL2 PAS-capable machine, so the ADSP stays attach-only while the CDSP is started by Linux with PAS after qebspil has done the Gunyah clock/rail bring-up. Without it the driver refuses to probe the ADSP (broken-reset set) or forces PAS on both.";
+      }
+      {
+        name = "remoteproc-q6v5-pas-restart-qebspil-image-via-mmio";
+        file = ./2669-remoteproc-q6v5-pas-restart-qebspil-image-via-mmio.patch;
+        group = "experimental";
+        where = "kernel";
+        upstream = "local";
+        dropWhen = "the CDSP can be started by Linux at EL2 without the firmware-only clock gate";
+        why = "EL2 CDSP experiment: reset the qebspil-authenticated image from the attach path with posted QDSP6SS writes (QDSP6SS_RESET -> RST_EVB -> clock branch), so the DSP boot-completion wake happens after fastrpc is up instead of ~5 s after UEFI started it. No second auth, so the QDSP6SS block is not gated and the ClockEnable read cannot hang the NoC.";
+      }
     ];
 
   # Patches in this directory that are not in the kernel build, for reference.
