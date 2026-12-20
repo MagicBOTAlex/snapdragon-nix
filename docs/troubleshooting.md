@@ -61,13 +61,20 @@ manager, which implements the ACPI Time-and-Alarm device over pmic_glink.
   there, which TrustZone also takes into the wake deadline. dmesg says which one:
   `wake alarm on CNTHV, EL2 virtual timer`.
 - Wake from poweroff or hibernate: the ADSP's ACPI time-and-alarm timers over pmic_glink (AC
-  timer on the charger, DC timer on battery).
-  - **Never set a timer to 0.** That sets a sticky retention flag.
-  - An AC-timer alarm without the charger: firmware powers the laptop off again.
+  timer on the charger, DC timer on battery), in the repo as `pkgs/rtc-tad` (rtc2).
+  - **Never set a timer to 0.** That sets a sticky retention flag. rtc-tad never sends 0.
+  - An AC-timer alarm without the charger: firmware powers the laptop off again. A DC-timer alarm
+    with the charger attached most likely does not wake either (ACPI power-source match; the one
+    failed run had only the DC timer armed on the USB-C charger). rtc-tad arms both timers.
+  - Stopping the ADSP (the hibernate pre-hook, at EL1 and EL2) keeps the armed alarm: SDAM and
+    the PMIC alarm registers are unchanged.
+  - An armed timer survives reboots; it expires harmlessly while Linux runs.
+  - rtc2 reads fail with "Transport endpoint is not connected" while the ADSP is down (between
+    the hibernate hooks, or after a pre/post run without the cold boot in between).
 - The s2idle part is in the repo as `pkgs/rtc-cntp` (rtc1). It is also what makes systemd allow
   suspend-then-hibernate: without an alarm-capable RTC, logind answers "Sleep verb
   'suspend-then-hibernate' is not configured or configuration is not supported".
-- The poweroff/hibernate part is verified with a lab module only.
+- The poweroff/hibernate part is `pkgs/rtc-tad` (rtc2), verified on the charger and on battery.
 
 ## Suspend-then-hibernate does nothing, or never hibernates
 

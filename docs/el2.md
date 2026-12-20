@@ -11,6 +11,7 @@ work with this flake, and you choose which one a generation boots by default.
 | NPU / CDSP (FastRPC) | yes | no (CDSP disabled, see below) |
 | Audio, battery, USB-C (ADSP) | yes | yes (ADSP started by qebspil, Linux attaches) |
 | s2idle, timed wake (`rtc-cntp`) | yes (EL1 physical timer) | yes (EL2 virtual timer) |
+| Power-on alarm from poweroff/hibernate (`rtc-tad`) | yes | yes |
 | Hibernate, suspend-then-hibernate | yes | yes |
 | Watchdog | Gunyah's SBSA watchdog | APSS watchdog (`qcom_wdt`) |
 | PCIe SMMU, GIC ITS | Gunyah's | Linux's |

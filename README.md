@@ -71,7 +71,7 @@ All of this was tested on the unit above.
 | Power off | works since 73f6041 (before that it rebooted, see `docs/troubleshooting.md`) |
 | Timed wake from s2idle (`rtcwake`, alarm timers) | works: `rtc-cntp` (rtc1) puts the alarm on a CPU timer (CNTP at EL1, CNTHV at EL2) |
 | Suspend-then-hibernate | works at EL1 and EL2 (`snapdragon.hibernate.enable`), see `docs/hibernate.md` |
-| Scheduled power-on from poweroff/hibernate | works with a lab module (ADSP time-and-alarm timers), not in this repo yet |
+| Scheduled power-on from poweroff/hibernate | works: `rtc-tad` (rtc2) arms the ADSP time-and-alarm timers; on the charger and on battery, at EL1 and EL2 (see `docs/features.md`) |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
 | Keyboard backlight (F11 levels, idle auto-off) | works (EC-driven) |

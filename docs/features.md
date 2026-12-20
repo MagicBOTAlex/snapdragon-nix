@@ -134,10 +134,19 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
     virtual timer (CNTHV) instead (`docs/el2.md`). `rtcwake -d rtc1 -m freeze`,
     alarmtimer and systemd's suspend-then-hibernate use it. Without it, logind reports
     suspend-then-hibernate as unsupported (no `CLOCK_BOOTTIME_ALARM`).
-  - Power-on from poweroff/hibernate at a set time: the ADSP's ACPI time-and-alarm timers over
-    pmic_glink (AC timer on the charger, DC timer on battery). Verified with a lab module, not in
-    this repo yet. A DC alarm did not fire from hibernate on battery after the pre-hook had stopped
-    the ADSP (open).
+  - Power-on from poweroff/hibernate at a set time: `rtc-tad` (`pkgs/rtc-tad`, loaded at boot)
+    registers rtc2 on the ADSP's ACPI time-and-alarm timers over pmic_glink. It arms both timers
+    (AC for the charger, DC for battery); their state lives in PMIC SDAM, the PMIC alarm switches
+    the laptop on. It cannot wake s2idle (the firmware ignores an expired timer while an OS runs),
+    so it registers after rtc-cntp and alarmtimer keeps rtc-cntp.
+    - Power off and back on: `sudo rtcwake -d rtc2 -m off -s SECONDS`.
+    - Hibernate and back on: `echo +SECONDS | sudo tee /sys/class/rtc/rtc2/wakealarm`, then
+      `systemctl hibernate`. Not `rtcwake -m disk`: it writes `/sys/power/state` directly and
+      skips the hibernate hooks.
+    - `cat /sys/class/rtc/rtc2/device/timers` shows both timers (seconds left or `idle`) and their
+      ACPI wake status (bit 0 expired, bit 1 woke the system).
+    - Verified 2026-12-08: poweroff and hibernate, on the charger and on battery, at EL1 and EL2;
+      every hibernate resumed into the same session.
 
   Details: `docs/troubleshooting.md`.
 

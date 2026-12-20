@@ -20,6 +20,8 @@ real restore (same `boot_id`, camera on the screen):
 - GPU, NVMe, USB, input, the hardware watchdog.
 - Suspend (s2idle) afterwards in the same session, woken by the power button,
   with the same devices checked again.
+- Waking from hibernation at a set time (since 2026-12-08): `echo +SECONDS | sudo tee
+  /sys/class/rtc/rtc2/wakealarm`, then `systemctl hibernate` (`rtc-tad`, `docs/features.md`).
 
 ## What doesn't
 
