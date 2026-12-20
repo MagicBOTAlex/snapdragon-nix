@@ -253,8 +253,10 @@ in
         # Audio stack back (reverse of the unload order); the card binds once
         # the ADSP services are up.
         if [ -s /run/hib-audio ]; then
-          tac /run/hib-audio | while read -r m; do modprobe "$m" || log "modprobe $m failed"; done
-          log "audio modules loaded"
+          reload_audio_modules() {
+            tac /run/hib-audio | while read -r m; do modprobe "$m" || log "modprobe $m failed"; done
+            log "audio modules loaded"
+          }
 
           # The card went away under the users' PipeWire (the unbind in
           # hibernate-pre) and came back as a new device. PipeWire does not
@@ -264,21 +266,60 @@ in
           # Both seen with suspend-then-hibernate, where user sessions keep
           # running through the hooks. Once the card is back, drop a saved
           # "off" and restart each logged-in user's audio stack.
+          restart_audio_stacks() {
+            for d in /run/user/*; do
+              uid=''${d##*/}
+              user=$(awk -F: -v u="$uid" '$3 == u { print $1 }' /etc/passwd)
+              home=$(awk -F: -v u="$uid" '$3 == u { print $6 }' /etc/passwd)
+              [ -n "$user" ] || continue
+              systemctl --user -M "$user@" is-active --quiet pipewire.service || continue
+              f=$home/.local/state/wireplumber/default-profile
+              if [ -f "$f" ] && grep -q '^alsa_card\..*=off$' "$f"; then
+                runuser -u "$user" -- sed -i '/^alsa_card\..*=off$/d' "$f"
+                log "dropped the saved 'off' card profile of $user"
+              fi
+              systemctl --user -M "$user@" restart pipewire.service pipewire-pulse.service wireplumber.service \
+                && log "audio stack restarted for $user"
+            done
+          }
+
+          reload_audio_modules
           for i in $(seq 50); do [ -e /sys/class/sound/card0 ] && break; sleep 0.2; done
-          for d in /run/user/*; do
-            uid=''${d##*/}
-            user=$(awk -F: -v u="$uid" '$3 == u { print $1 }' /etc/passwd)
-            home=$(awk -F: -v u="$uid" '$3 == u { print $6 }' /etc/passwd)
-            [ -n "$user" ] || continue
-            systemctl --user -M "$user@" is-active --quiet pipewire.service || continue
-            f=$home/.local/state/wireplumber/default-profile
-            if [ -f "$f" ] && grep -q '^alsa_card\..*=off$' "$f"; then
-              runuser -u "$user" -- sed -i '/^alsa_card\..*=off$/d' "$f"
-              log "dropped the saved 'off' card profile of $user"
+          restart_audio_stacks
+
+          # The WSA884x amps sometimes never attach on the resume-time reload
+          # (SoundWire enumeration races the freshly booted ADSP): card and
+          # sinks look fine, but the speakers stay silent with the amps
+          # UNATTACHED and spkr-vi-feedback mutes after its V/I timeout. A
+          # second unload/load cycle once the ADSP has settled re-enumerates
+          # them (seen 2026-12-10; fixed live by re-running the cycle).
+          amps_attached() {
+            for s in /sys/bus/soundwire/devices/sdw:1:*/status; do
+              [ "$(cat "$s" 2>/dev/null)" = Attached ] || return 1
+            done
+            return 0
+          }
+          for i in $(seq 25); do amps_attached && break; sleep 0.4; done
+          if ! amps_attached; then
+            log "WSA amps unattached after resume reload, retrying audio modules"
+            for d in /run/user/*; do
+              uid=''${d##*/}
+              user=$(awk -F: -v u="$uid" '$3 == u { print $1 }' /etc/passwd)
+              [ -n "$user" ] || continue
+              systemctl --user -M "$user@" stop pipewire.service pipewire-pulse.service wireplumber.service 2>/dev/null || true
+            done
+            while read -r m; do modprobe -r "$m" || log "modprobe -r $m failed (busy is ok)"; done < /run/hib-audio
+            sleep 1
+            reload_audio_modules
+            for i in $(seq 50); do [ -e /sys/class/sound/card0 ] && break; sleep 0.2; done
+            restart_audio_stacks
+            for i in $(seq 25); do amps_attached && break; sleep 0.4; done
+            if amps_attached; then
+              log "WSA amps attached after second reload"
+            else
+              log "WARNING: WSA amps still unattached after second reload"
             fi
-            systemctl --user -M "$user@" restart pipewire.service pipewire-pulse.service wireplumber.service \
-              && log "audio stack restarted for $user"
-          done
+          fi
         fi
 
         modprobe hci_uart && log "hci_uart loaded" || log "hci_uart load failed"
