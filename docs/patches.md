@@ -59,6 +59,12 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 
 ### When a kernel bump breaks a group
 
+`lab/tools/update kernel` finds these before a build: it dry-runs the whole
+series on the new source in order (`patch -p1`, as the kernel build does) and
+lists each patch as applying, already in the source, or failing, with the
+groups that would have to be disabled. Failures are often knock-on effects of
+an earlier failing patch in the same group.
+
 1. Disable the group (`snapdragon.kernel.disabledPatchGroups`, or
    `lib.mkKernel { disabledGroups = [ ... ]; }` without NixOS).
 2. Build. If it builds, the rest of the series still applies; if another group

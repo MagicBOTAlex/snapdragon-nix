@@ -12,7 +12,8 @@ tools/      helpers for the test bench. `bench` is the entry point (hibernate
             check, deploy, test boot entries); `laptop/` holds the scripts it
             pushes to the laptop (device check, register dumps, INTF frame
             rate, webcam, video-decode check); `hib-video` records the
-            README demo. Also: power-button servo, serial console, power
+            README demo; `update` moves the kernel or nixpkgs pin, dry-runs
+            the patches and builds the flake checks. Also: power-button servo, serial console, power
             sampling, VRR/vblank measurement, kernel-trim scripts, NPU
             benchmark scripts
 firmware/   ESP32 sketches for the test bench: power-button servo,

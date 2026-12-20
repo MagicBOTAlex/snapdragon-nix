@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# Update helper for this flake (run on the desktop, in or outside the repo).
+# It changes flake.nix/flake.lock only when asked to, never commits, pushes or
+# deploys, and never talks to the laptop: "update test" only prints the plan.
+#
+#   update kernel [--no-lock] [REV|REF]
+#                         move linux-src (nix flake update linux-src; a 40-hex REV
+#                         is pinned in flake.nix as .../linux_ms_dev_kit/REV, any
+#                         other REF as ?ref=REF, a tag as refs/tags/NAME), then
+#                         dry-run every kernel patch against the new source in
+#                         series order (Tokor0's first, then
+#                         patches/series.nix, then 2572 as pkgs/qcom-battmgr applies it):
+#                         applies / in source (reverse-applies) / FAILS, and the groups
+#                         that would have to be disabled. Then the DTB patches on a clean
+#                         tree and a build of the dtb (which also applies the overlays).
+#                         --no-lock tests the source the lock already has.
+#   update nixpkgs [--no-lock]
+#                         nix flake update nixpkgs, then evaluate every check and show
+#                         the version-guard warnings of the patched programs
+#   update check [NAME...]
+#                         build the flake checks (cross on x86_64, native on the device)
+#                         and print a summary; NAMEs limit it to those checks
+#   update test           print the laptop test plan for a new generation (lab/tools/bench)
+#
+# Environment: TMPDIR (scratch goes to $TMPDIR/snapdragon-update, default /tmp),
+#   REPO (the flake, default: two directories above this script)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=${REPO:-$(cd "$HERE/../.." && pwd)}
+SCRATCH=${TMPDIR:-/tmp}/snapdragon-update
+mkdir -p "$SCRATCH"
+case "$(uname -m)" in x86_64) SYS=x86_64-linux ;; *) SYS=aarch64-linux ;; esac
+# --impure: on x86_64 it selects the cross package set for the kernel and modules
+# (kernel/build-pkgs.nix), the same derivations the desktop builds for deploys.
+NIX=(nix --extra-experimental-features "nix-command flakes")
+quiet() { grep -v -e "ignoring untrusted flake configuration" -e "accept-flake-config" -e "Git tree .* is dirty" >&2 || true; }
+# q CMD...: run CMD with nix's untrusted-config and dirty-tree chatter filtered from
+# its stderr; the exit status stays CMD's (pipefail).
+q() { { "$@" 2>&1 1>&3 3>&- | quiet; } 3>&1; }
+neval() { q "${NIX[@]}" eval --impure "$@"; }
+jq_() { if command -v jq >/dev/null; then jq "$@"; else "${NIX[@]}" run --inputs-from "$REPO" nixpkgs#jq -- "$@"; fi; }
+log() { echo "== $*"; }
+
+# The store path of an input of this flake, as the current lock has it.
+input_path() {
+  neval --raw --expr "(builtins.getFlake \"git+file://$REPO\").inputs.$1.outPath"
+}
+locked_rev() { jq_ -r --arg i "$1" '.nodes[.nodes.root.inputs[$i]].locked | .rev // .narHash' "$REPO/flake.lock"; }
+
+# Back up flake.nix and flake.lock before touching them, so a bad move is one cp away
+# (git has them too).
+backup() {
+  local b="$SCRATCH/backup-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$b" && cp "$REPO/flake.nix" "$REPO/flake.lock" "$b/"
+  echo "flake.nix and flake.lock saved in $b"
+}
+
+makefile_version() {
+  awk -F' *= *' '$1=="VERSION"{v=$2} $1=="PATCHLEVEL"{p=$2} $1=="SUBLEVEL"{s=$2} $1=="EXTRAVERSION"{e=$2; exit}
+    END{print v"."p"."s e}' "$1/Makefile"
+}
+
+# dry SRC-TREE PATCH: applies (and applies it for real) / in-source / FAILS.
+# Same patch options as nixpkgs' kernel build (patch -p1, default fuzz).
+dry() {
+  local tree=$1 p=$2 out
+  if out=$(patch -d "$tree" -p1 --dry-run --forward --batch < "$p" 2>&1); then
+    patch -d "$tree" -p1 --forward --batch --no-backup-if-mismatch -s < "$p" >/dev/null
+    if grep -q "with fuzz" <<<"$out"; then echo "applies (fuzz)"; else echo "applies"; fi
+  elif patch -d "$tree" -p1 --dry-run --reverse --batch -s < "$p" >/dev/null 2>&1; then
+    echo "in source"
+  else
+    printf '%s\n' "$out" > "$SCRATCH/fail-$(basename "$p").log"
+    echo "FAILS"
+  fi
+}
+
+kernel() {
+  local lock=1 ref=
+  for a in "$@"; do case "$a" in --no-lock) lock=0 ;; *) ref=$a ;; esac; done
+  local before; before=$(locked_rev linux-src)
+  if [ $lock = 1 ]; then
+    backup
+    if [ -n "$ref" ]; then
+      local url
+      if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then url="github:jglathe/linux_ms_dev_kit/$ref"
+      else url="github:jglathe/linux_ms_dev_kit?ref=$ref"; fi
+      sed -i "s|\"github:jglathe/linux_ms_dev_kit[^\"]*\"|\"$url\"|" "$REPO/flake.nix"
+      grep -q "\"$url\"" "$REPO/flake.nix" || { echo "could not set the linux-src url in flake.nix" >&2; exit 1; }
+      log "linux-src url: $url"
+    fi
+    (cd "$REPO" && q "${NIX[@]}" flake update linux-src)
+  else
+    [ -z "$ref" ] || { echo "--no-lock tests the locked source; it takes no REV/REF" >&2; exit 1; }
+  fi
+  local after; after=$(locked_rev linux-src)
+  log "linux-src: ${before:0:12} -> ${after:0:12}"
+
+  local src; src=$(input_path linux-src)
+  local srcver; srcver=$(makefile_version "$src")
+  local kver; kver=$(sed -n 's/^ *kernelVersion = "\(.*\)";/\1/p' "$REPO/kernel/mk-kernel.nix")
+  if [ "$srcver" = "$kver" ]; then log "version: $srcver (= kernelVersion)"
+  else log "version: source is $srcver, kernel/mk-kernel.nix has kernelVersion $kver: set it to $srcver"; fi
+
+  # The patches exactly as the kernel derivation has them (Tokor0's first), joined with
+  # their group from patches/series.nix.
+  local list="$SCRATCH/kernel-patches.json"
+  neval --json --expr "
+    let f = builtins.getFlake \"git+file://$REPO\";
+        series = import $REPO/patches/series.nix;
+        groupOf = n: let m = builtins.filter (e: e.name == n) series.kernel;
+                     in if m == [ ] then \"tokor0\" else (builtins.head m).group;
+    in map (p: { name = p.name; file = toString p.patch; group = groupOf p.name; })
+         f.packages.x86_64-linux.kernel.kernelPatches
+       ++ [ { name = \"2572 (pkgs/qcom-battmgr)\"; group = \"battery\";
+              file = toString (f.outPath + \"/patches/2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings.patch\"); } ]
+  " > "$list"
+
+  local work="$SCRATCH/kernel-${after:0:12}"
+  rm -rf "$work"; mkdir -p "$work"
+  log "copying the source to $work/linux"
+  cp -r --no-preserve=mode "$src" "$work/linux"
+
+  local n=0 failed=() insrc=() fuzz=()
+  printf '\n%-4s %-12s %-15s %s\n' "#" "group" "result" "patch"
+  while IFS=$'\t' read -r name file group; do
+    n=$((n + 1))
+    r=$(dry "$work/linux" "$file")
+    printf '%-4s %-12s %-15s %s\n' "$n" "$group" "$r" "$name"
+    case "$r" in
+      FAILS) failed+=("$group") ;;
+      "in source") insrc+=("$name") ;;
+      "applies (fuzz)") fuzz+=("$name") ;;
+    esac
+  done < <(jq_ -r '.[] | [.name, .file, .group] | @tsv' "$list")
+  echo
+  if [ ${#failed[@]} = 0 ]; then
+    log "kernel: all $n patches apply"
+  else
+    local groups; groups=$(printf '%s\n' "${failed[@]}" | sort -u | tr '\n' ' ')
+    log "kernel: ${#failed[@]} of $n FAIL (logs: $SCRATCH/fail-*.log)"
+    log "groups to disable until rebased: $groups"
+    case " $groups " in *" tokor0 "*)
+      echo "   tokor0 is Tokor0's own patch (x1p42100-nixos); it is always applied, so wait for his update." ;; esac
+    echo "   snapdragon.kernel.disabledPatchGroups = [ $(for g in $groups; do [ "$g" = tokor0 ] || printf '"%s" ' "$g"; done)];"
+  fi
+  [ ${#insrc[@]} = 0 ] || log "already in the source (drop from patches/series.nix, see dropWhen): ${insrc[*]}"
+  [ ${#fuzz[@]} = 0 ] || log "apply only with fuzz (check the result): ${fuzz[*]}"
+
+  # Device tree: modules/dtb.nix applies its patches to the plain source, not on top
+  # of the kernel series. Take them from the derivation (2512 arrives Makefile-filtered).
+  log "DTB patches (clean tree)"
+  mkdir -p "$work/dtb/arch"
+  cp -r --no-preserve=mode "$src/arch/arm64" "$work/dtb/arch/"
+  local dtbp; dtbp=$(neval --json --expr "
+    let f = builtins.getFlake \"git+file://$REPO\";
+    in map (p: if p ? drvPath then p.drvPath + \"^out\" else toString p) f.packages.x86_64-linux.dtb.patches")
+  local dtbfail=0
+  while read -r p; do
+    case "$p" in *.drv^out) p=$(q "${NIX[@]}" build --no-link --print-out-paths "$p") ;; esac
+    r=$(dry "$work/dtb" "$p")
+    [ "$r" = FAILS ] && dtbfail=1
+    printf '     %-15s %s\n' "$r" "$(basename "$p" | sed 's/^[a-z0-9]\{32\}-//')"
+  done < <(jq_ -r '.[]' <<<"$dtbp")
+  if [ $dtbfail = 0 ]; then
+    log "dtb build (patches, lid-nowake fragment, overlays)"
+    if "${NIX[@]}" build --impure --no-link "$REPO#checks.$SYS.dtb" 2> "$work/dtb-build.log"; then echo "     ok"
+    else echo "     FAILS (log: $work/dtb-build.log)"; dtbfail=1; fi
+  fi
+  rm -rf "$work/linux" "$work/dtb"
+  echo
+  [ ${#failed[@]} = 0 ] && [ $dtbfail = 0 ] && [ "$srcver" = "$kver" ] &&
+    echo "Next: lab/tools/update check, then lab/tools/update test." ||
+    echo "Next: fix the above (docs/patches.md, 'When a kernel bump breaks a group'), then lab/tools/update check."
+}
+
+nixpkgs() {
+  local lock=1
+  [ "${1:-}" = --no-lock ] && lock=0
+  local before; before=$(locked_rev nixpkgs)
+  if [ $lock = 1 ]; then
+    backup
+    (cd "$REPO" && q "${NIX[@]}" flake update nixpkgs)
+  fi
+  local after; after=$(locked_rev nixpkgs)
+  log "nixpkgs: ${before:0:12} -> ${after:0:12}"
+  log "evaluating every check (version-guard warnings below)"
+  local err="$SCRATCH/nixpkgs-eval.log"
+  if neval --json "$REPO#checks.$SYS" \
+      --apply 'builtins.mapAttrs (n: d: { inherit (d) name drvPath; })' \
+      > "$SCRATCH/checks.json" 2> "$err"; then
+    jq_ -r 'to_entries[] | "     \(.key)\t\(.value.name)"' "$SCRATCH/checks.json" | column -t -s$'\t'
+  else
+    echo "     evaluation FAILED:"; sed 's/^/     /' "$err"; exit 1
+  fi
+  local w; w=$(grep -o "snapdragon-nix: .*" "$err" | sort -u || true)
+  if [ -n "$w" ]; then
+    log "version warnings (patch made for another version; check, then set patchedFor):"
+    printf '%s\n' "$w" | sed 's/^/     /'
+  else
+    log "no version warnings: every patched program has the version its patch was made for"
+  fi
+  echo "Next: lab/tools/update check, then lab/tools/update test."
+}
+
+check() {
+  local names
+  if [ $# -gt 0 ]; then names=("$@")
+  else mapfile -t names < <(neval --json "$REPO#checks.$SYS" --apply builtins.attrNames | jq_ -r '.[]'); fi
+  local outs; outs=$(neval --json "$REPO#checks.$SYS" --apply 'builtins.mapAttrs (n: d: d.outPath)')
+  local logf="$SCRATCH/check-$(date +%Y%m%d-%H%M%S).log" t0; t0=$(date +%s)
+  log "building ${#names[@]} checks for $SYS (log: $logf)"
+  local args=(); for n in "${names[@]}"; do args+=("$REPO#checks.$SYS.$n"); done
+  local rc=0
+  "${NIX[@]}" build --impure --keep-going --no-link -L "${args[@]}" > "$logf" 2>&1 || rc=$?
+  local bad=0
+  for n in "${names[@]}"; do
+    p=$(jq_ -r --arg n "$n" '.[$n] // empty' <<<"$outs")
+    if [ -n "$p" ] && [ -e "$p" ]; then printf '     %-6s %-20s %s\n' ok "$n" "$p"
+    else printf '     %-6s %s\n' FAILED "$n"; bad=$((bad + 1)); fi
+  done
+  log "$(( ${#names[@]} - bad ))/${#names[@]} built in $(( $(date +%s) - t0 )) s (nix build exit $rc)"
+  [ $bad = 0 ] || { echo "     failures: grep -n 'error' $logf"; exit 1; }
+}
+
+test_plan() {
+  cat <<'EOF'
+Laptop test plan for a new generation (nothing here is run by this tool; bench is
+lab/tools/bench, run on the desktop). Keep the ESP32's USB cable off the laptop for
+the sleep steps: a USB wake ends s2idle early.
+
+ 0. Build the host system on the desktop (nixos-botsnap, with this flake as its
+    snapdragon input) and note STOREPATH. lab/tools/update check first.
+ 1. One-shot boot with fallback:
+      bench sh 'readlink /nix/var/nix/profiles/system'      # old generation N
+      bench deploy STOREPATH                                # new generation M, made default
+      bench root 'bootctl set-default nixos-generation-N.conf; bootctl set-oneshot nixos-generation-M.conf'
+      bench reboot                                          # hard power cycle if it hangs
+      bench sh 'uname -r; readlink /run/current-system'     # M? If N, it crashed and fell back
+    A hang or crash ends in generation N on the next boot (watchdog, or bench reset).
+ 2. Bench check:
+      bench check                                           # screen, DSPs, Wi-Fi, BLE, sound, NPU, battery, failed units
+      bench sh 'journalctl -b -p err --no-pager | tail -40'
+    If it passes, make M the default before any hibernate test: the image must be
+    restored by the same kernel, and the boot after a hibernate uses the default entry.
+      bench root 'bootctl set-default nixos-generation-M.conf'
+ 3. One hibernate cycle:
+      bench hib update-hib                                  # RESTORED (same session) + check
+ 4. One suspend-then-hibernate cycle (no bench subcommand; HibernateDelaySec of the host):
+      bench netcon; bench sh 'cat /proc/sys/kernel/random/boot_id'
+      bench root 'systemd-run --quiet --on-active=2 systemctl suspend-then-hibernate'
+      # wait HibernateDelaySec + image write ("Image flushed" in $OUT/netcon.log), then
+      bench power press; bench up
+      bench sh 'cat /proc/sys/kernel/random/boot_id'        # same boot_id = restored
+      bench check
+ 5. Power off stays off:
+      bench root 'systemctl poweroff'
+      # no ping for 2 minutes (a bad poweroff came back after 5-50 s, docs/troubleshooting.md)
+      for i in $(seq 120); do ping -c1 -W1 192.168.50.218 >/dev/null && echo BACK && break; sleep 1; done
+      bench power press; bench up boot; bench check
+ If a step fails: bench root 'bootctl set-default nixos-generation-N.conf'; bench reboot.
+EOF
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+  kernel) kernel "$@" ;;
+  nixpkgs) nixpkgs "$@" ;;
+  check) check "$@" ;;
+  test) test_plan ;;
+  *) sed -n '2,26p' "$0"; exit 1 ;;
+esac

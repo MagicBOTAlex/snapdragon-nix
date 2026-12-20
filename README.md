@@ -175,7 +175,8 @@ To bump the kernel, point `linux-src` at the new tag in `flake.nix`, run
 version. Evaluation fails if `kernelVersion` does not match the source's `Makefile`.
 Patches that no longer apply show up in the kernel build; a group that breaks can be
 left out with `snapdragon.kernel.disabledPatchGroups` until it is rebased
-(`docs/patches.md`).
+(`docs/patches.md`). `lab/tools/update kernel` does these steps and dry-runs every patch
+first (see Updating).
 
 ## Usage
 
@@ -220,12 +221,36 @@ patched program: everything this flake builds itself. On the desktop:
 ```sh
 nix flake check --impure                         # evaluate everything, build the checks
 nix build --impure .#checks.x86_64-linux.kernel  # one of them
+lab/tools/update check                           # all of them, with a summary
 ```
 
 `checks.x86_64-linux` holds the same aarch64 derivations as `checks.aarch64-linux`, as with
 the packages: with `--impure` the kernel and its modules are cross-compiled, the rest is
 built for aarch64 (binfmt or the binary cache). They are the derivations the system uses, so a
 passing check run leaves in the store what a deploy needs.
+
+## Updating
+
+`lab/tools/update` (run on the desktop) does the routine steps. It edits `flake.nix` or
+`flake.lock` only when asked to, keeps a copy of both under `$TMPDIR/snapdragon-update`, and
+never commits, pushes or deploys.
+
+- **Kernel**: `lab/tools/update kernel [REV|REF]` moves `linux-src` (to a new tag, a rev, or
+  the newest commit of the current ref), then dry-runs every kernel patch on the new source
+  in order, Tokor0's first. Each one applies, is already in the source (drop it, see
+  `dropWhen` in `patches/series.nix`), or fails; the tool prints the groups to disable until
+  they are rebased. It then dry-runs the DTB patches on a clean tree and builds the device
+  tree. Set `kernelVersion` in `kernel/mk-kernel.nix` when it says so. `--no-lock` tests the
+  source the lock already has.
+- **nixpkgs**: `lab/tools/update nixpkgs` moves `nixpkgs`, evaluates every check and prints
+  the version warnings of the patched programs (`patchedFor`, `docs/patches.md`).
+- **Patched programs**: for each warning, check the patch still does its job and set
+  `patchedFor` in the file the warning names.
+- **Build**: `lab/tools/update check`.
+- **Test**: `lab/tools/update test` prints the laptop test plan for the new generation
+  (`lab/tools/bench`): one-shot boot with the old generation as fallback, `bench check`, one
+  hibernate cycle, one suspend-then-hibernate cycle, and a power-off that stays off. Only
+  then is the update committed.
 
 ## Optional vendor firmware
 
