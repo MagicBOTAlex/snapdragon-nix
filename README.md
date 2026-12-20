@@ -151,4 +151,9 @@ provides and the NPU user-space pieces are skipped.
 
 ## License
 
-Nix code and patches: MIT. Vendor firmware is not included.
+Nix code and patches: MIT, except where a file says otherwise. Upstream kernel patches
+carry the license of the files they change. `nixos/speaker-vi.nix`, `nixos/speaker-vi/`
+(except `tplg-pcms.py`) and patches 2661-2667 come from
+[x1e-speakers](https://github.com/justririll/x1e-speakers) by Kirill Mitrofanov and are
+GPL-2.0-only (see `nixos/speaker-vi/CREDITS`). Vendor firmware and calibration data are
+not included.
