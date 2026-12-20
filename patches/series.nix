@@ -197,7 +197,7 @@
       name = "power-supply-qcom-battmgr-charge-control";
       file = ./2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l.patch;
       group = "battery";
-      where = "kernel";
+      where = "module:qcom-battmgr";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "Charge limit can be turned off again; capacity is reported.";
@@ -206,7 +206,7 @@
       name = "power-supply-qcom-battmgr-x1e-capacity";
       file = ./2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010.patch;
       group = "battery";
-      where = "kernel";
+      where = "module:qcom-battmgr";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "The capacity attribute exists, for tools that read it directly.";

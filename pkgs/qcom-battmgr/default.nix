@@ -1,13 +1,15 @@
-# qcom_battmgr rebuilt out of tree with patches/2572 (padded Pascal-style
-# model_name), without rebuilding the kernel.
+# qcom_battmgr rebuilt out of tree with patches 2570 (charge limit can be
+# turned off again), 2571 (capacity reported on X1E80100) and 2572 (padded
+# Pascal-style model_name), without rebuilding the kernel.
 #
 # kernel/replacement-module.nix takes drivers/power/supply from kernel.src,
-# applies every kernelPatches hunk for it (2570/2571, so the source matches the
-# in-tree module) and then the series.nix entries with
-# where = "module:qcom-battmgr" (2572). The .ko goes to
-# lib/modules/<ver>/updates/, which depmod prefers over kernel/, so modprobe
-# (and the initrd, if it ever ships the module) picks this copy. If 2572 stops
-# applying, nothing is installed and the stock in-tree driver is used.
+# applies the kernel's own patch hunks for it (none today, so it is the
+# stock source) and then the series.nix entries with
+# where = "module:qcom-battmgr". The .ko goes to lib/modules/<ver>/updates/,
+# which depmod prefers over kernel/, so modprobe (and the initrd, if it ever
+# ships the module) picks this copy. If one of the patches stops applying,
+# nothing is installed and the stock in-tree driver is used: the battery
+# still works, but without these three fixes.
 { lib, stdenv, kernel, patchutils, disabledGroups ? [ ] }:
 
 import ../../kernel/replacement-module.nix { inherit lib stdenv kernel patchutils; } {
@@ -19,5 +21,6 @@ import ../../kernel/replacement-module.nix { inherit lib stdenv kernel patchutil
   kbuild."drivers/power/supply" = "obj-m += qcom_battmgr.o";
   kos = [ "qcom_battmgr.ko" ];
   configFlags = [ "BATTERY_QCOM_BATTMGR" ];
-  description = "qcom_battmgr with the padded Pascal-string fix (replacement module)";
+  w1 = true;
+  description = "qcom_battmgr with the charge-limit, capacity and model-name fixes (replacement module)";
 }
