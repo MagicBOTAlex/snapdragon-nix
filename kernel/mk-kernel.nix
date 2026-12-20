@@ -2,6 +2,8 @@
 # kernel derivation and config (github.com/Tokor0/x1p42100-nixos,
 # modules/x1p42100.nix) on Jens Glathe's linux_ms_dev_kit tree (the linux-src
 # input), plus the patch series in ../patches/series.nix and the config trim.
+# Tokor0's code is AI-generated, so not under copyright, and his repository has
+# no license file: treated as MIT, credited all the same.
 #
 # disabledGroups leaves out every patch of those groups (see
 # docs/patches.md), for example to get a kernel bump building before a group

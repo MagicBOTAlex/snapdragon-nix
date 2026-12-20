@@ -168,7 +168,9 @@ lab/                bring-up workshop: test notes, measurement tools,
   Its kernel derivation and config are the base of `kernel/mk-kernel.nix`, and its `x1p`
   NixOS module is imported by `modules/nixos.nix`. It follows the `nixpkgs` and
   `linux-src` above, so the pins in this flake decide what it builds. The
-  `tokoro.cachix.org` substituter in `flake.nix` is Tokor0's binary cache.
+  `tokoro.cachix.org` substituter in `flake.nix` is Tokor0's binary cache. His code is
+  AI-generated, so not under copyright, and his repository has no license file; it is
+  treated as MIT here, and credited all the same.
 
 To bump the kernel, point `linux-src` at the new tag in `flake.nix`, run
 `nix flake update linux-src`, and set `kernelVersion` in `kernel/mk-kernel.nix` to the new
