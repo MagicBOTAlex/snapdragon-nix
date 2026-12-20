@@ -27,7 +27,7 @@
 #   OUT (camera frames and logs, default /tmp/bench), CAM (/dev/video0)
 set -uo pipefail
 LAPTOP=${LAPTOP:-botsnap@192.168.50.84}; IP=${LAPTOP#*@}
-SERVO=${SERVO:-10.42.0.73}; OUT=${OUT:-/tmp/bench}; CAM=${CAM:-/dev/video0}
+SERVO=${SERVO:-192.168.50.91}; OUT=${OUT:-/tmp/bench}; CAM=${CAM:-/dev/video0}
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
 FFMPEG=${FFMPEG:-$(command -v ffmpeg || echo "nix shell nixpkgs#ffmpeg-headless -c ffmpeg")}
 WOL_MAC=${WOL_MAC:-00:e0:4c:68:00:6d}
