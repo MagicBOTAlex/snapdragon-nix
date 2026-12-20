@@ -13,19 +13,22 @@ rotation).
 
 Signed-off-by: Ramshouriesh R <rshouriesh@xxxxxxxxx>
 
-[BOTSnap: v5 of Ramshouriesh R's series, carried unchanged except for two
+[BOTSnap: v5 of Ramshouriesh R's series, carried unchanged except for three
 local additions:
  - probe logs the 16-bit chip ID at register 0x0000 (0x1091/0x1092, the
    identification value), so a sensor that does not answer is
    visible in dmesg instead of looking like a successful probe
  - the DT binding from 1/2 is folded into this patch; the patch list here
    has no separate bindings step
+ - an optional IR illuminator: an LED class device referenced by a "leds"
+   phandle is lit at its maximum brightness while the sensor streams
+   (module parameter ir_led, default on)
 Carried for testing on the Acer Aspire 14 AI (x1p42100) IR camera.]
 ---
  .../bindings/media/i2c/himax,hm1092.yaml      | 110 +++
  drivers/media/i2c/Kconfig                     |  11 +
  drivers/media/i2c/Makefile                    |   1 +
- drivers/media/i2c/hm1092.c                    | 930 ++++++++++++++++++
+ drivers/media/i2c/hm1092.c                    | 897 ++++++++++++++++++
  4 files changed, 1052 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/media/i2c/himax,hm1092.yaml
  create mode 100644 drivers/media/i2c/hm1092.c
@@ -35,7 +38,7 @@ new file mode 100644
 index 0000000..1d4a84d
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/media/i2c/himax,hm1092.yaml
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,116 @@
 +# SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
 +# Copyright (c) 2026 Ramshouriesh R <rshouriesh@xxxxxxxxx>
 +%YAML 1.2
@@ -81,6 +84,12 @@ index 0000000..1d4a84d
 +
 +  reset-gpios:
 +    description: Active low GPIO connected to the XSHUTDOWN pad of the sensor.
++
++  leds:
++    maxItems: 1
++    description:
++      The IR illuminator next to the sensor. It is lit while the sensor
++      streams.
 +
 +  port:
 +    $ref: /schemas/graph.yaml#/$defs/port-base
@@ -185,7 +194,7 @@ new file mode 100644
 index 0000000..37d2809
 --- /dev/null
 +++ b/drivers/media/i2c/hm1092.c
-@@ -0,0 +1,938 @@
+@@ -0,0 +1,897 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Himax HM1092 monochrome near-infrared image sensor driver.
@@ -197,12 +206,10 @@ index 0000000..37d2809
 +#include <linux/delay.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/i2c.h>
-+#include <linux/led-class-flash.h>
 +#include <linux/leds.h>
 +#include <linux/module.h>
 +#include <linux/pm_runtime.h>
 +#include <linux/regulator/consumer.h>
-+#include <linux/workqueue.h>
 +#include <media/v4l2-cci.h>
 +#include <media/v4l2-ctrls.h>
 +#include <media/v4l2-device.h>
@@ -230,10 +237,6 @@ index 0000000..37d2809
 +#define HM1092_ANALOG_GAIN_MIN		0
 +#define HM1092_ANALOG_GAIN_MAX		0xf0
 +#define HM1092_ANALOG_GAIN_DEF		0x20
-+
-+/* IR illuminator: 10 Hz blink, well inside the controller safety timer. */
-+#define HM1092_FLASH_PULSE_US		50000
-+#define HM1092_FLASH_PERIOD_MS		100
 +
 +/*
 + * Grouped parameter hold: exposure and gain only take effect on the
@@ -503,8 +506,7 @@ index 0000000..37d2809
 +	u8 mipi_lanes;
 +
 +	/* Optional IR illuminator referenced by the "leds" phandle. */
-+	struct led_classdev_flash *flash;
-+	struct delayed_work flash_work;
++	struct led_classdev *ir_led;
 +};
 +
 +static inline struct hm1092 *to_hm1092(struct v4l2_subdev *sd)
@@ -512,51 +514,27 @@ index 0000000..37d2809
 +	return container_of(sd, struct hm1092, sd);
 +}
 +
++static bool ir_led_enable = true;
++module_param_named(ir_led, ir_led_enable, bool, 0644);
++MODULE_PARM_DESC(ir_led, "Light the IR illuminator while streaming (default: on)");
++
 +/*
-+ * The illuminator is a PM8550 flash LED. Re-arm current and timeout before
-+ * every pulse: the controller's safety timer turns the LED off on its own,
-+ * and a bare re-strobe would fire at whatever current was left behind.
++ * The IR illuminator burns steadily at its maximum brightness (its LED
++ * driver's DT current limit) for as long as the sensor streams, so every
++ * frame is lit the same way.
 + */
-+static void hm1092_flash_fire(struct hm1092 *hm1092)
++static void hm1092_ir_led_set(struct hm1092 *hm1092, bool on)
 +{
-+	struct led_classdev_flash *flash = hm1092->flash;
++	int ret;
 +
-+	led_set_flash_strobe(flash, false);
-+	led_set_flash_brightness(flash, flash->brightness.max);
-+	led_set_flash_timeout(flash, HM1092_FLASH_PULSE_US);
-+	led_set_flash_strobe(flash, true);
-+}
-+
-+static void hm1092_flash_work(struct work_struct *work)
-+{
-+	struct hm1092 *hm1092 =
-+		container_of(to_delayed_work(work), struct hm1092, flash_work);
-+
-+	if (!hm1092->flash)
++	if (!hm1092->ir_led)
 +		return;
 +
-+	hm1092_flash_fire(hm1092);
-+	schedule_delayed_work(&hm1092->flash_work,
-+			      msecs_to_jiffies(HM1092_FLASH_PERIOD_MS));
-+}
-+
-+static void hm1092_flash_start(struct hm1092 *hm1092)
-+{
-+	if (!hm1092->flash)
-+		return;
-+
-+	hm1092_flash_fire(hm1092);
-+	schedule_delayed_work(&hm1092->flash_work,
-+			      msecs_to_jiffies(HM1092_FLASH_PERIOD_MS));
-+}
-+
-+static void hm1092_flash_stop(struct hm1092 *hm1092)
-+{
-+	if (!hm1092->flash)
-+		return;
-+
-+	cancel_delayed_work_sync(&hm1092->flash_work);
-+	led_set_flash_strobe(hm1092->flash, false);
++	ret = led_set_brightness_sync(hm1092->ir_led,
++				      on && ir_led_enable ? hm1092->ir_led->max_brightness : LED_OFF);
++	if (ret)
++		dev_warn(hm1092->dev, "IR illuminator %s failed: %d\n",
++			 on ? "on" : "off", ret);
 +}
 +
 +static int hm1092_set_ctrl(struct v4l2_ctrl *ctrl)
@@ -721,7 +699,7 @@ index 0000000..37d2809
 +	if (ret) {
 +		dev_err(hm1092->dev, "failed to start streaming\n");
 +	} else {
-+		hm1092_flash_start(hm1092);
++		hm1092_ir_led_set(hm1092, true);
 +	}
 +
 +out:
@@ -738,7 +716,7 @@ index 0000000..37d2809
 +	struct hm1092 *hm1092 = to_hm1092(sd);
 +	int ret;
 +
-+	hm1092_flash_stop(hm1092);
++	hm1092_ir_led_set(hm1092, false);
 +
 +	ret = cci_write(hm1092->regmap, HM1092_REG_STREAM,
 +			HM1092_STREAM_STANDBY, NULL);
@@ -968,7 +946,7 @@ index 0000000..37d2809
 +	return 0;
 +}
 +
-+static int hm1092_get_flash(struct hm1092 *hm1092)
++static int hm1092_get_ir_led(struct hm1092 *hm1092)
 +{
 +	struct led_classdev *cdev;
 +
@@ -976,17 +954,7 @@ index 0000000..37d2809
 +	if (IS_ERR(cdev))
 +		return dev_err_probe(hm1092->dev, PTR_ERR(cdev),
 +				     "failed to get IR illuminator\n");
-+	if (!cdev)
-+		return 0;
-+
-+	if (!(cdev->flags & LED_DEV_CAP_FLASH)) {
-+		dev_warn(hm1092->dev,
-+			 "'leds' is not a flash LED, illuminator disabled\n");
-+		return 0;
-+	}
-+
-+	hm1092->flash = lcdev_to_flcdev(cdev);
-+	INIT_DELAYED_WORK(&hm1092->flash_work, hm1092_flash_work);
++	hm1092->ir_led = cdev;
 +
 +	return 0;
 +}
@@ -996,7 +964,7 @@ index 0000000..37d2809
 +	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 +	struct hm1092 *hm1092 = to_hm1092(sd);
 +
-+	hm1092_flash_stop(hm1092);
++	hm1092_ir_led_set(hm1092, false);
 +	v4l2_async_unregister_subdev(sd);
 +	v4l2_subdev_cleanup(sd);
 +	media_entity_cleanup(&sd->entity);
@@ -1020,7 +988,7 @@ index 0000000..37d2809
 +
 +	hm1092->dev = &client->dev;
 +
-+	ret = hm1092_get_flash(hm1092);
++	ret = hm1092_get_ir_led(hm1092);
 +	if (ret)
 +		return ret;
 +

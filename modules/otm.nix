@@ -9,11 +9,13 @@ let
   acerEc = pkgs.callPackage ../pkgs/acer-aspire-ai-ec { inherit kernel; };
   hidKbd = pkgs.callPackage ../pkgs/hid-acer-aspire-kbd { inherit kernel; };
   battmgr = pkgs.callPackage ../pkgs/qcom-battmgr { inherit kernel; };
+  lm3644 = pkgs.callPackage ../pkgs/leds-lm3644 { inherit kernel; };
 in
 {
   flake.packages.${system} = {
     acer-aspire-ai-ec = acerEc;
     hid-acer-aspire-kbd = hidKbd;
     qcom-battmgr = battmgr;
+    leds-lm3644 = lm3644;
   };
 }

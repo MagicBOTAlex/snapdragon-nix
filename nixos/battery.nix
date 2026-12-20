@@ -40,6 +40,9 @@ in
         description = "Writeback interval for AC / battery";
         wantedBy = [ "multi-user.target" ];
         serviceConfig.Type = "oneshot";
+        # The power supplies send a burst of change events while they register
+        # at boot; every one restarts this unit, so no start rate limit.
+        unitConfig.StartLimitIntervalSec = 0;
         script = ''
           ac=0
           for p in /sys/class/power_supply/*; do

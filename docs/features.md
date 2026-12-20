@@ -41,14 +41,17 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - OV05C10 sensor through CAMSS/CCI, libcamera SoftISP with a tuning file in
   `camera/`.
-- IR camera, HM1092 (CCI0 `0x24`), **partly working**. It streams 560×360 Y10P at
-  ~23.8 fps (CSIPHY0 → CSID0 → VFE0 RDI0; `lab/tools/laptop/irshot.sh`). Exposure, gain and
-  test pattern work, and test-pattern frames arrive intact. Not done yet:
-  - the IR illuminator: the Windows path (PM8550 flash ch1 + ch4 + GPIO1) does not light
-    anything here;
-  - proof that the sensor sees real IR;
-  - a normal app-facing camera: libcamera lists it, but only the raw media-graph capture
-    works.
+- IR camera, HM1092 (CCI0 `0x24`). It streams 560×360 Y10P at ~23.8 fps
+  (CSIPHY0 → CSID0 → VFE0 RDI0; `lab/tools/laptop/irshot.sh`). Exposure, gain and test
+  pattern work.
+- IR illuminator: a TI LM3644 at CCI0 `0x63` (`pkgs/leds-lm3644`, LED `ir:torch`). Both
+  outputs light the same emitter, as a torch capped at 50 mA each in the DT. The sensor
+  driver lights it while streaming; `hm1092.ir_led=0` turns that off. The chip is on the
+  IR module rails and only powered while it is lit.
+  - Measured in a dark room, maximum exposure and gain: mean frame level 32 without the LED,
+    about 160 with it.
+- Not done yet: a normal app-facing IR camera. libcamera lists it, but its SoftISP has no
+  path for the 10-bit mono format, so only the raw media-graph capture works.
 
 ## GPU
 

@@ -10,6 +10,7 @@ let
     config.flake.packages.${system}.acer-aspire-ai-ec
     config.flake.packages.${system}.hid-acer-aspire-kbd
     config.flake.packages.${system}.qcom-battmgr
+    config.flake.packages.${system}.leds-lm3644
   ];
 in
 {

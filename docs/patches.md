@@ -13,6 +13,7 @@ tested on the Acer Aspire 14 AI.
 | `2622-pinctrl-qcom-msm-bound-check-the-group-selector` | Bound-checks the pin group selector; reading `pinmux-pins` oopsed without it. |
 | `2560-media-i2c-Add-OV05C10-camera-sensor-driver` | Front camera sensor driver. |
 | `2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS` | CAMSS resources for this SoC. |
+| `2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver` | IR camera sensor driver (v5 by Ramshouriesh R); local additions: chip-ID log, and the IR illuminator lit while streaming (`ir_led`). |
 | `2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l` | Charge limit can be turned off again. |
 | `2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010` | Reports battery capacity. |
 | `2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering` | Fixes a NULL dereference in the q6dsp clock driver when the ADSP restarts. |

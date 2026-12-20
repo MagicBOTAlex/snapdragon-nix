@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SUPERSEDED: the IR LED is on a TI LM3644 (CCI0 0x63, pkgs/leds-lm3644), not on the
+# PM8550 flash outputs; this tool is kept as the record of that test.
 # IR LED bring-up test: PM8550 flash channels 1+4 with the hardware strobe on
 # PM8550 GPIO1, as Windows fires the IR LED. Root. No reboot needed.
 # Needs pmicpoke.ko (lab/tools/laptop/pmicpoke) for the registers Linux has no

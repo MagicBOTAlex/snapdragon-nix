@@ -4,8 +4,11 @@
  * shared 1.8 V DOVDD on gpio83 (same rail as the RGB module), MCLK0 on
  * gpio96 at 24 MHz, CSIPHY0, one data lane.
  *
- * No "leds" link: the illuminator (PM8550 flash, dts/aspire14-ir-flash.dtsi) is
- * driven by hand until its channel is known, so the driver cannot pulse it.
+ * IR illuminator: a TI LM3644 at CCI0 bus 0 0x63 (pkgs/leds-lm3644). It sits on
+ * the IR module rails and only answers while they are on; both outputs light
+ * the same emitter. The sensor driver lights it while streaming ("leds").
+ * Torch current is capped at 50 mA per output: at maximum exposure that
+ * already lifts a dark room from mean 32 to 90 (of 255).
  */
 #include <dt-bindings/leds/common.h>
 
@@ -42,6 +45,21 @@
 };
 
 &cci0_i2c0 {
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+
+		vin-supply = <&vreg_cam_ir>;
+		vio-supply = <&vreg_cam_1p8>;
+
+		ir_led: led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_IR>;
+			led-sources = <1>, <2>;
+			led-max-microamp = <50000>;
+		};
+	};
+
 	camera@24 {
 		compatible = "himax,hm1092";
 		reg = <0x24>;
@@ -58,6 +76,8 @@
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
 		orientation = <0>;
+
+		leds = <&ir_led>;
 
 		avdd-supply = <&vreg_cam_ir>;
 		dvdd-supply = <&vreg_cam_ir>;
