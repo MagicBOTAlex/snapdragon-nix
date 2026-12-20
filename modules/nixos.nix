@@ -16,6 +16,7 @@ let
     "qcom-cpucp-mbox"
     "pm8941-pwrkey"
     "sbsa-gwdt"
+    "qcom-camss"
     "leds-lm3644"
     "rtc-cntp"
     "ov05c10"

@@ -170,7 +170,7 @@
       name = "media-qcom-camss-x1p42100";
       file = ./2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;
       group = "camera";
-      where = "kernel";
+      where = "module:qcom-camss";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "CAMSS resources for this SoC.";
@@ -188,7 +188,7 @@
       name = "media-qcom-camss-y10-unpacked";
       file = ./2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline.patch;
       group = "camera";
-      where = "kernel";
+      where = "module:qcom-camss";
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "IR camera as plain V4L2 Y10: CSID unpacks, S_FMT follows the pipeline.";
