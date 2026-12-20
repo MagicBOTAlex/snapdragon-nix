@@ -41,6 +41,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - OV05C10 sensor through CAMSS/CCI, libcamera SoftISP with a tuning file in
   `camera/`.
+- Both sensors have HFLIP/VFLIP controls. The default (no flip) is the upright picture
+  on this laptop; the drivers were written for modules mounted the other way round. The
+  OV05C10's Bayer order follows the flips, and its DT `rotation` is 0.
 - IR camera, HM1092 (CCI0 `0x24`). It streams 560×360 Y10P at ~23.8 fps
   (CSIPHY0 → CSID0 → VFE0 RDI0; `lab/tools/laptop/irshot.sh`). Exposure, gain and test
   pattern work.
@@ -86,8 +89,9 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - `rcu_nocbs=all` offloads RCU callbacks, so the built-in lazy RCU takes effect. Idle with
   the screen off: timer IRQs 1481 → 319/s, context switches 1576 → 524/s. s2idle still
   reaches DRIPS.
-- USB controllers use runtime PM `auto` (udev). An idle controller's GDSC and clocks go off
-  after 5 s. The card reader resumes on access.
+- The internal card reader's USB controller (`a200000`) uses runtime PM `auto` (udev). Idle,
+  its GDSC and clocks go off after 5 s, and a card access wakes it. The external USB-A and
+  USB-C controllers stay `on`: suspended, they missed a plug-in.
 - `npu-load` runs `npu-profile -q`, which keeps one journal line per second out of the log.
 
 ## Hibernate
@@ -114,6 +118,10 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
     then sends one modern-standby edge pair. Without that the EC keeps the light fully on
     and ignores the key.
   - It can be disabled with `acer_aspire_ai_ec.kbd_ready=0`.
+  - F10 (touchpad) is still toggled by the EC itself. When the EC instead reports the
+    toggle to the host (`04 78 ff` / `04 79 ff` on the 2-0071 HID interface),
+    `hid-acer-aspire-kbd` turns it into `KEY_TOUCHPAD_OFF` / `KEY_TOUCHPAD_ON` on an
+    "Acer EC hotkeys" input device.
   - `acer_aspire_ai_ec.kbd_timeout=<1-255>` sets the idle-off delay in seconds (EC RAM
     `0x06`) at probe and on resume. Unset, the EC's own 30 s applies.
 - `nixos/ec-fan.nix` is an optional user-space feeder; the kernel driver is the
