@@ -14,15 +14,17 @@ The flake follows the [dendritic pattern](https://github.com/mightyiam/dendritic
 
 ## Walkthrough
 
-A 30 s timelapse of one unattended run, filmed on 2026-12-06 (click the picture for the video):
+A 30 s timelapse of one unattended run, filmed on 2026-12-06:
+
+https://github.com/user-attachments/assets/ef2e8ed3-c2f9-4dd4-afb5-482e60eddaa9
+
+If the player doesn't load, the file is [`docs/media/walkthrough.mp4`](docs/media/walkthrough.mp4).
 
 1. Cold boot to the desktop.
 2. Terminal with fastfetch.
 3. Keyboard backlight toggled.
 4. `systemctl suspend-then-hibernate`: s2idle, an RTC wake on the CPU timer (`rtc-cntp`), the hibernate image, then a real power-off.
 5. The ADSP RTC alarm powers the laptop back on, and it resumes into the same session, with the terminal still showing the same fastfetch output.
-
-[![Walkthrough: cold boot, terminal, keyboard light, suspend-then-hibernate, RTC power-on, resume](docs/media/walkthrough.jpg)](docs/media/walkthrough.mp4)
 
 ## Hardware
 
