@@ -164,6 +164,22 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - `qcom_battmgr` reports AC/battery state and capacity; upower exposes a charge
   limit (`CHARGE_LIMIT`), optionally applied at boot.
+- The USB-C charger shows up as `qcom-battmgr-usb` (online 1). `qcom-battmgr-ac` stays 0 with
+  it. `power_now` reads 0 while a charger is connected.
+- The charge limit works: with `charge_control_end_threshold` = 80, charging from 42 % stopped at
+  80 % after 28 min (peak about 39 W in) and held there for 20 min on the charger, "Not charging".
+- Measured drain on battery (2026-12-06, 61 Wh full, screen at 55 %, no sound, sleep inhibited;
+  averages of `power_now`):
+
+  | Load | Draw | Battery life implied |
+  |---|---|---|
+  | idle, desktop, screen on | 3.6 W | about 17 h |
+  | 1080p30 H.264 in mpv (software decode) | 4.6 W | about 13 h |
+  | all 8 cores busy (`stress-ng` matrixprod, max 72 °C) | 26.7 W | about 2.3 h |
+  | s2idle, 20 min | about 1.8 W (coarse: energy is reported in 0.6 Wh steps) | about 34 h |
+
+  s2idle draws far more than idle should; see `lab/notes/drips-residency.md`. This is why
+  suspend-then-hibernate is worth using here.
 
 ## Embedded controller
 
