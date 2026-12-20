@@ -13,6 +13,8 @@ let
     "qcom-battmgr"
     "leds-lm3644"
     "rtc-cntp"
+    "ov05c10"
+    "hm1092"
   ];
   extraModules = map (n: config.flake.packages.${system}.${n}) moduleNames;
 in
@@ -36,8 +38,12 @@ in
               kernel = kernel';
             };
             # qcom-battmgr carries 2572 on top of the battery group's patches;
-            # without the group the stock in-tree driver is used.
-            dropped = lib.optional (builtins.elem "battery" disabled) "qcom-battmgr";
+            # without the group the stock in-tree driver is used. The camera
+            # sensor drivers are of no use without the CAMSS support of the
+            # camera group, so they go with it.
+            dropped =
+              lib.optional (builtins.elem "battery" disabled) "qcom-battmgr"
+              ++ lib.optionals (builtins.elem "camera" disabled) [ "ov05c10" "hm1092" ];
           in
           map (n: built.${n}) (lib.subtractLists dropped moduleNames);
     in

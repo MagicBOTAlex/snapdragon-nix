@@ -8,4 +8,6 @@
   qcom-battmgr = pkgs.callPackage ../pkgs/qcom-battmgr { inherit kernel; };
   leds-lm3644 = pkgs.callPackage ../pkgs/leds-lm3644 { inherit kernel; };
   rtc-cntp = pkgs.callPackage ../pkgs/rtc-cntp { inherit kernel; };
+  ov05c10 = pkgs.callPackage ../pkgs/ov05c10 { inherit kernel; };
+  hm1092 = pkgs.callPackage ../pkgs/hm1092 { inherit kernel; };
 }

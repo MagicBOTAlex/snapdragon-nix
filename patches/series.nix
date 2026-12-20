@@ -147,22 +147,8 @@
       dropWhen = "in the kernel source";
       why = "pinmux-pins oopsed on an out-of-range group selector.";
     }
-    {
-      name = "media-i2c-ov05c10";
-      file = ./2560-media-i2c-Add-OV05C10-camera-sensor-driver.patch;
-      group = "camera";
-      upstream = "local";
-      dropWhen = "in the kernel source";
-      why = "Front camera sensor.";
-    }
-    {
-      name = "media-i2c-hm1092";
-      file = ./2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver.patch;
-      group = "camera";
-      upstream = "local";
-      dropWhen = "in the kernel source, with the local additions";
-      why = "IR camera sensor (Himax HM1092, face-authentication camera).";
-    }
+    # The camera sensor drivers that used to sit here (2560 OV05C10, 2562
+    # HM1092) are out-of-tree modules now: pkgs/ov05c10 and pkgs/hm1092.
     {
       name = "media-qcom-camss-x1p42100";
       file = ./2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS.patch;

@@ -78,14 +78,9 @@ upstream.override (old: {
     kernelVersion;
   kernelPatches = old.kernelPatches ++ patches;
   # Tokor0's drm-msm-dp-write-source-oui (old.kernelPatches) is always applied.
-  structuredExtraConfig =
-    old.structuredExtraConfig
-    # The camera sensors are only built with their drivers patched in.
-    // lib.optionalAttrs (!(builtins.elem "camera" disabledGroups)) {
-      VIDEO_OV05C10 = lib.kernel.module;
-      VIDEO_HM1092 = lib.kernel.module;
-    }
-    // trim;
+  # The camera sensor drivers (OV05C10, HM1092) are out-of-tree modules
+  # (pkgs/ov05c10, pkgs/hm1092), so they need no config options here.
+  structuredExtraConfig = old.structuredExtraConfig // trim;
 } // lib.optionalAttrs ccache {
   # Faster rebuilds on a builder: compile through ccache. Opt-in and impure
   # (SNAPDRAGON_CCACHE=1 with --impure); the builder needs /var/cache/ccache
