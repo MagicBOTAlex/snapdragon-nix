@@ -13,7 +13,7 @@
 
     # Kernel source: Jens Glathe's (jglathe) linux_ms_dev_kit tree, the
     # Ubuntu-based Snapdragon X kernel. A kernel bump is a new tag here plus
-    # kernelVersion in modules/kernel.nix.
+    # kernelVersion in kernel/mk-kernel.nix.
     linux-src = {
       url = "github:jglathe/linux_ms_dev_kit?ref=refs/tags/jg/ubuntu-qcom-x1e-7.3.3-jg-5";
       flake = false;
