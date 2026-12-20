@@ -1,4 +1,7 @@
-# Opt-in EL2 (KVM) boot via slbounce + qebspil.
+# EL2 (KVM) boot via slbounce + qebspil, next to the EL1 (Gunyah) boot.
+#
+#   aspire.el2.enable = true;    # EL1 main entry + an "el2" entry
+#   aspire.el2.default = true;   # EL2 main entry + an "el1" fallback entry
 #
 # What this adds:
 #  * ESP files (systemd-boot extraFiles, installed at switch-to-configuration
@@ -7,8 +10,11 @@
 #      \EFI\systemd\drivers\qebspilaa64.efi    loaded by systemd-boot at startup
 #      \tcblaunch.exe                          slbounce opens it from the ESP root
 #      \firmware\qcom\x1p42100\ACER\A14-11M\{qcadsp8380.mbn,adsp_dtbs.elf,qccdsp8380.mbn,cdsp_dtbs.elf}
-#  * specialisation "el2": same kernel/initrd/system, EL2 DTB, extra cmdline.
-#    systemd-boot shows it as its own entry per generation.
+#  * the EL2 system: same kernel/initrd, EL2 DTB, extra cmdline, the APSS
+#    watchdog, no NPU. With `default` it is the main entry and a
+#    specialisation "el1" is the plain system; without it the main entry is
+#    the plain system and a specialisation "el2" is the EL2 one. systemd-boot
+#    shows both entries for every generation.
 #
 # systemd-boot loads every \EFI\systemd\drivers\*aa64.efi on every boot. Both
 # drivers gate themselves on the DTB systemd-boot installs for the chosen entry:
@@ -30,7 +36,27 @@ let
 in
 {
   options.aspire.el2 = {
-    enable = lib.mkEnableOption "the opt-in EL2/KVM boot entry (slbounce + qebspil)";
+    enable = lib.mkEnableOption "EL2/KVM boot (slbounce + qebspil): an EL2 entry next to the EL1 one";
+    default = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Which entry is the main one. false: every generation boots at EL1
+        (under Gunyah) and has an extra "el2" entry. true: every generation
+        boots at EL2 and has an extra "el1" entry as the fallback.
+        The main entry is what systemd-boot boots by default, so a
+        hibernation image always resumes through the kernel that wrote it.
+        Do not pin an entry with `bootctl set-default`: that EFI variable
+        overrides loader.conf and keeps an old generation as the default.
+      '';
+    };
+    active = lib.mkOption {
+      type = lib.types.bool;
+      default = cfg.default;
+      defaultText = lib.literalExpression "config.aspire.el2.default";
+      internal = true;
+      description = "Whether this system (main entry or specialisation) is the EL2 one.";
+    };
     dtb = lib.mkOption {
       type = lib.types.package;
       description = "Package with ${dtbName} (the A14 DTB + x1-el2.dtso + x1-el2-sleep.dtso; the flake's dtb-el2 by default).";
@@ -94,7 +120,7 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkIf cfg.enable (lib.mkMerge [ {
     assertions = [{
       assertion = cfg.tcblaunch != null;
       message = "aspire.el2.enable needs aspire.el2.tcblaunch (or <snapdragon.firmware.path>/el2/tcblaunch.exe).";
@@ -116,8 +142,23 @@ in
     # before the first EL2 boot. Not the default, does nothing unless picked.
     boot.loader.systemd-boot.edk2-uefi-shell.enable = true;
 
-    specialisation.el2.configuration = {
-      system.nixos.tags = [ "el2" ];
+    # The other entry. Specialisations inherit this configuration and only
+    # flip `active`.
+    specialisation = if cfg.default then {
+      el1.configuration = {
+        system.nixos.tags = [ "el1" ];
+        aspire.el2.active = lib.mkForce false;
+      };
+    } else {
+      el2.configuration = {
+        system.nixos.tags = [ "el2" ];
+        aspire.el2.active = lib.mkForce true;
+      };
+    };
+  }
+
+  # Everything that makes a system the EL2 one.
+  (lib.mkIf cfg.active {
       hardware.deviceTree = {
         dtbSource = lib.mkForce cfg.dtb;
         name = lib.mkForce dtbName;
@@ -162,7 +203,7 @@ in
       };
       # The NPU profile service (npu-profile) is pulled into multi-user.target
       # and Wants/After=dev-fastrpc-cdsp.device.  The CDSP is disabled in this
-      # specialisation, so the device never appears: the start job waits and
+      # system, so the device never appears: the start job waits and
       # holds multi-user/graphical targets, so SDDM runs but Plasma never
       # starts (seen on gen 172, 2026-12-07).  Disable it here; EL1 keeps the
       # working NPU profile.
@@ -181,6 +222,6 @@ in
           ExecStart = "${pkgs.kmod}/bin/modprobe qcom_wdt";
         };
       };
-    };
-  };
+  })
+  ]);
 }
