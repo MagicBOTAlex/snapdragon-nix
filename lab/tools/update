@@ -26,6 +26,8 @@
 #                         and print a summary; NAMEs limit it to those checks. A
 #                         replacement module whose patches no longer apply still
 #                         builds (it installs nothing); it is listed as "fallback".
+#                         One whose W=1 -Werror check failed is installed and
+#                         flagged with its <pkg>.WARNINGS file.
 #   update test           print the laptop test plan for a new generation (lab/tools/bench)
 #
 # Environment: TMPDIR (scratch goes to $TMPDIR/snapdragon-update, default /tmp),
@@ -232,6 +234,9 @@ check() {
       if [ -n "$f" ]; then
         printf '     %-8s %-20s %s\n' fallback "$n" "stock in-tree module used: $(cat $f | tr '\n' ' ')"
         fallback+=("$n")
+      elif w=$(ls "$p"/share/replacement-modules/*.WARNINGS 2>/dev/null) && [ -n "$w" ]; then
+        # Installed, but its W=1 -Werror check failed (kernel/replacement-module.nix).
+        printf '     %-8s %-20s %s\n' ok "$n" "$p (W=1 check failed, see $w)"
       else printf '     %-8s %-20s %s\n' ok "$n" "$p"; fi
     else printf '     %-8s %s\n' FAILED "$n"; bad=$((bad + 1)); fi
   done

@@ -74,8 +74,12 @@
   # reaches the copied directory.
   traceInclude ? false,
   # Also compile once with W=1 -Werror, as a check of the patched code (in-tree
-  # code is not always W=1-clean, so off by default). The installed .ko is
-  # always built without W=1, see buildPhase.
+  # code is not always W=1-clean, so off by default). The check does not stop
+  # the build: a new kernel or compiler can bring warnings in code we did not
+  # touch, and that must not block the system build. A failed check is
+  # printed and written to <name>.WARNINGS ("update check" lists it). The
+  # installed .ko is always built without W=1 and without -Werror, as the
+  # kernel built the stock module (CONFIG_WERROR is off), see buildPhase.
   w1 ? false,
   description ? "${name} (in-tree module rebuilt with local patches)",
 }:
@@ -158,7 +162,7 @@ stdenv.mkDerivation {
   # unless all of them went in.
   patchPhase = ''
     runHook prePatch
-    failed= skipped=
+    failed= skipped= warned=
     fail() { failed="''${failed}$1"$'\n'; echo "replacement module ${name}: $1" >&2; }
     patchName() { basename "$1" | sed 's/^[a-z0-9]\{32\}-//'; }
     incl=(); for d in ${lib.escapeShellArgs copyDirs}; do incl+=(-i "*/$d/*"); done${filesIncl}
@@ -241,6 +245,9 @@ stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
+    # No -Werror here: the kernel builds the stock module without it, and a
+    # warning that a kernel or compiler bump brings into in-tree code must not
+    # fail the system build. The W=1 check below adds -Werror for itself.
     # -Wno-missing-include-dirs: the jglathe tree adds -I ubuntu/include,
     # which the dev output lacks. -fmacro-prefix-map: __FILE__ of a kernel
     # header is then include/..., as in the stock module, instead of the
@@ -248,7 +255,7 @@ stdenv.mkDerivation {
     # module's directory on the include path as ./<dir> (ccflags -I $(src)
     # in msm), so __FILE__ of a header found there would read ./<dir>/...
     # instead of <dir>/... as in the stock module (WARN_ON in msm_kms.h).
-    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/= -fmacro-prefix-map=./="${lib.optionalString (headerDirs != [ ]) ''
+    kcflags="-Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/= -fmacro-prefix-map=./="${lib.optionalString (headerDirs != [ ]) ''
 
       # The patched header copies (headerDirs) must come before the kernel's
       # include/. kbuild puts NOSTDINC_FLAGS ahead of LINUXINCLUDE in every
@@ -268,7 +275,12 @@ stdenv.mkDerivation {
         # flags that change code generation slightly (stack slot order in
         # qcom-iris), so the objects are thrown away and built again the
         # way the kernel built the stock module.
-        make -j$NIX_BUILD_CORES $kmake${hdrArg} M="$PWD/tree" KCFLAGS="$kcflags" W=1 modules
+        # A failure here is reported, not fatal (see the w1 argument).
+        if ! make -j$NIX_BUILD_CORES $kmake${hdrArg} M="$PWD/tree" KCFLAGS="$kcflags -Werror" W=1 modules 2>&1 | tee w1.log; then
+          warned=$(grep -E 'error:' w1.log | head -n 20 || true)
+          warned="W=1 -Werror check failed; built without it, as the stock module is:"$'\n'"$warned"
+          echo "WARNING: replacement module ${name}: $warned" >&2
+        fi
         make $kmake${hdrArg} M="$PWD/tree" clean
       ''}
       make -j$NIX_BUILD_CORES $kmake${hdrArg} M="$PWD/tree" KCFLAGS="$kcflags" modules
@@ -294,6 +306,7 @@ stdenv.mkDerivation {
       done
       printf '%s\n' ${lib.escapeShellArgs (map baseNameOf (map toString modulePatches))} \
         > ${shareDir}/${name}.applied
+      [ -z "$warned" ] || printf '%s\n' "$warned" > ${shareDir}/${name}.WARNINGS
     fi
     runHook postInstall
   '';
