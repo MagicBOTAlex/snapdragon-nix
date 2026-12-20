@@ -55,7 +55,9 @@
   # (globs relative to the source root, e.g. documentation)
   ignoreOutside ? [ "Documentation/*" "MAINTAINERS" ],
   extraNativeBuildInputs ? [ ],
-  # make W=1 (in-tree code is not always W=1-clean, so off by default)
+  # Also compile once with W=1 -Werror, as a check of the patched code (in-tree
+  # code is not always W=1-clean, so off by default). The installed .ko is
+  # always built without W=1, see buildPhase.
   w1 ? false,
   description ? "${name} (in-tree module rebuilt with local patches)",
 }:
@@ -66,8 +68,23 @@ let
     e: (e.where or "kernel") == where && !(builtins.elem e.group disabledGroups)
   ) series.kernel;
   modulePatches = map (e: e.file) entries ++ extraPatches;
-  # kernelPatches entries without a patch only carry config.
-  kernelPatches = map (p: p.patch) (builtins.filter (p: (p.patch or null) != null) kernel.kernelPatches);
+  # kernelPatches entries without a patch only carry config. A patch of this
+  # module that the kernel still carries (a kernel built before the patch
+  # moved out of it, as when a module is built against the deployed kernel)
+  # is left out here, so it is applied once, as a module patch. Patches are
+  # matched by file name, because the kernel may come from another checkout
+  # of this flake (a patch copied to the store on its own is <hash>-<name>).
+  fileName =
+    p:
+    let
+      b = baseNameOf (toString p);
+      m = builtins.match "[0-9a-z]{32}-(.*)" b;
+    in
+    if m == null then b else builtins.head m;
+  moduleNames = map fileName modulePatches;
+  kernelPatches = builtins.filter (p: !(builtins.elem (fileName p) moduleNames)) (
+    map (p: p.patch) (builtins.filter (p: (p.patch or null) != null) kernel.kernelPatches)
+  );
   ver = kernel.modDirVersion;
   shareDir = "$out/share/replacement-modules";
   q = lib.escapeShellArg;
@@ -154,14 +171,23 @@ stdenv.mkDerivation {
     runHook postPatch
   '';
 
-  # The kernel's -C/M= external module build, as in the other pkgs/.
+  # The kernel's -C/M= external module build, with the kernel's own make
+  # flags (kernel.commonMakeFlags: the unwrapped compiler, linker and
+  # binutils the kernel itself was built with, ARCH and CROSS_COMPILE). The
+  # nixpkgs cc wrapper would add its own flags (leaf frame pointers, for
+  # one), and then the module would not be compiled like the stock one.
+  # With the kernel's flags a module whose patches the kernel already carries
+  # has the same .text, .data and .rodata as the stock module, which is how
+  # this was checked. Only .modinfo differs: modpost does not mark an M=
+  # build intree, so loading it taints the kernel with O, as any module from
+  # boot.extraModulePackages does.
   kmake = [
     "-C" "${kernel.dev}/lib/modules/${ver}/build"
-    "ARCH=${stdenv.hostPlatform.linuxArch}"
   ]
-  ++ map (c: "CONFIG_${c}=m") configFlags
-  ++ lib.optional w1 "W=1"
-  ++ lib.optional (stdenv.hostPlatform != stdenv.buildPlatform) "CROSS_COMPILE=${stdenv.cc.targetPrefix}";
+  ++ (kernel.commonMakeFlags or [
+    "ARCH=${stdenv.hostPlatform.linuxArch}"
+  ] ++ lib.optional (stdenv.hostPlatform != stdenv.buildPlatform) "CROSS_COMPILE=${stdenv.cc.targetPrefix}")
+  ++ map (c: "CONFIG_${c}=m") configFlags;
 
   # The stock module is the fallback, so it has to exist: each option must be
   # =m in the kernel config. Checked even when the patches failed.
@@ -180,10 +206,20 @@ stdenv.mkDerivation {
   buildPhase = ''
     runHook preBuild
     # -Wno-missing-include-dirs: the jglathe tree adds -I ubuntu/include,
-    # which the dev output lacks.
+    # which the dev output lacks. -fmacro-prefix-map: __FILE__ of a kernel
+    # header is then include/..., as in the stock module, instead of the
+    # dev output's store path.
+    kcflags="-Werror -Wno-missing-include-dirs -fmacro-prefix-map=${kernel.dev}/lib/modules/${ver}/source/="
     if [ -z "$failed$skipped" ]; then
-      make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" \
-        KCFLAGS="-Werror -Wno-missing-include-dirs" modules
+      ${lib.optionalString w1 ''
+        # W=1 is only a check. It also defines KBUILD_EXTRA_WARN1 and adds
+        # flags that change code generation slightly (stack slot order in
+        # qcom-iris), so the objects are thrown away and built again the
+        # way the kernel built the stock module.
+        make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" KCFLAGS="$kcflags" W=1 modules
+        make $kmake M="$PWD/tree" clean
+      ''}
+      make -j$NIX_BUILD_CORES $kmake M="$PWD/tree" KCFLAGS="$kcflags" modules
     fi
     runHook postBuild
   '';
