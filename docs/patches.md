@@ -155,6 +155,24 @@ applied to both board DTBs.
 
 ## Userspace
 
+Each patched program is defined once in `pkgs/` and is both a flake package
+(`packages.aarch64-linux.<name>`, also exposed under `x86_64-linux` for
+evaluation, from `modules/userspace.nix`) and the build the NixOS module
+installs, so `nix build .#btop` gives what the system uses. Each records the
+nixpkgs version it was made for (`patchedFor`). When nixpkgs has another
+version, evaluation prints a warning naming the package, both versions and
+what to check (`pkgs/version-guard.nix`); the patch is still applied, so one
+that no longer applies fails the build. After checking, set `patchedFor` to the
+new version.
+
+| Package | Defined in | Used by | Made for |
+|---|---|---|---|
+| `btop` | `pkgs/btop` | `nixos/btop.nix` (overlay) | btop 1.4.7 |
+| `ffmpeg-iris` | `pkgs/ffmpeg-iris` | `nixos/iris.nix` (`ffmpeg` CLI only) | ffmpeg 9.0.1 |
+| `libcamera-mono` | `pkgs/libcamera` | `nixos/libcamera-mono.nix` (`system.replaceDependencies`) | libcamera 0.7.2 |
+| `v4l2-relayd` | `pkgs/v4l2-relayd` | `nixos/v4l2-cameras.nix` (overlay); no patch, only `meta.platforms` gains aarch64 | v4l2-relayd 0.1.5 |
+| `llama-cpp-oryon` | `pkgs/llama-cpp-oryon.nix` | `nixos/llm.nix`; no patch, only build options (Vulkan, one armv8.6-a i8mm CPU backend) | llama-cpp 0.4.1 |
+
 | Patch | Used by | What it does |
 |---|---|---|
 | `patches/ffmpeg/0001-avcodec-v4l2_buffers-copy-only-the-frame-rows-into-packed-buffers` | `nixos/iris.nix` | V4L2 m2m encode: copies only the frame's rows into a driver-padded buffer (Iris reports 1280x736 for 720p). Fixes the SIGSEGV of `h264_v4l2m2m`/`hevc_v4l2m2m` above 480p. Installed as the `ffmpeg` CLI. |
