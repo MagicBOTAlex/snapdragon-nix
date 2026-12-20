@@ -27,6 +27,30 @@ in
     "hibernation (S4) support: initrd Wi-Fi host bring-up and pre/post-hibernate hooks";
 
   config = lib.mkIf cfg.enable {
+    # Suspend-then-hibernate is one systemd-sleep run, so hibernate.target and
+    # the units above never fire for it. Without the hooks the image keeps the
+    # ADSP/CDSP running; after the cold boot the firmware-started ADSP opens
+    # its glink channels again into the restored kernel's channel table
+    # ("Unable to insert channel into rcid list", duplicate rpmsg devices) and
+    # battmgr/TAD calls time out. systemd-sleep passes the current step in
+    # SYSTEMD_SLEEP_ACTION, so run the units only around the hibernate step:
+    # the devices stay up during the s2idle part. The post hook also runs when
+    # the hibernate step fails (systemd then suspends again).
+    environment.etc."systemd/system-sleep/snapdragon-hibernate".source =
+      pkgs.writeShellScript "snapdragon-hibernate-sleep-hook" ''
+        [ "$2" = suspend-then-hibernate ] && [ "$SYSTEMD_SLEEP_ACTION" = hibernate ] || exit 0
+        case "$1" in
+          pre)  exec ${pkgs.systemd}/bin/systemctl start hibernate-pre.service ;;
+          post) exec ${pkgs.systemd}/bin/systemctl start hibernate-post.service ;;
+        esac
+      '';
+    # systemd-sleep freezes user.slice before it runs the hooks. The pre unit
+    # unbinds the sound card, which waits in snd_card_disconnect_sync() until
+    # every PCM is closed, and a frozen PipeWire never closes them. Keep user
+    # sessions running for suspend-then-hibernate (plain hibernate runs the
+    # pre unit before the freeze, so it is not affected).
+    systemd.services.systemd-suspend-then-hibernate.environment.SYSTEMD_SLEEP_FREEZE_USER_SESSIONS = "0";
+
     # Boot kernel: bring the Wi-Fi PCIe host (1c08000) up before resuming.
     # It waits for the WCN7850 power sequencer, normally a stage-2 module, and
     # the restored kernel assumes the host is powered (an unclocked DBI read
@@ -70,8 +94,11 @@ in
 
     systemd.services.hibernate-pre = {
       description = "Prepare devices for hibernation (Wi-Fi, Bluetooth, audio, DSPs)";
-      wantedBy = [ "hibernate.target" ];
-      before = [ "systemd-hibernate.service" ];
+      # Plain hibernate and hybrid-sleep: run before systemd-sleep starts (and
+      # before it freezes user.slice). Suspend-then-hibernate: started by the
+      # system-sleep hook below, right before its hibernate step.
+      wantedBy = [ "hibernate.target" "hybrid-sleep.target" ];
+      before = [ "systemd-hibernate.service" "systemd-hybrid-sleep.service" ];
       unitConfig.DefaultDependencies = false;
       path = [ pkgs.kmod pkgs.kbd pkgs.systemd pkgs.gnugrep ];
       serviceConfig.Type = "oneshot";
@@ -163,8 +190,8 @@ in
 
     systemd.services.hibernate-post = {
       description = "Restore devices after hibernation (DSPs, audio, Wi-Fi, Bluetooth, sensors)";
-      wantedBy = [ "hibernate.target" ];
-      after = [ "systemd-hibernate.service" ];
+      wantedBy = [ "hibernate.target" "hybrid-sleep.target" ];
+      after = [ "systemd-hibernate.service" "systemd-hybrid-sleep.service" ];
       unitConfig.DefaultDependencies = false;
       path = [ pkgs.kmod pkgs.kbd pkgs.systemd ];
       serviceConfig.Type = "oneshot";

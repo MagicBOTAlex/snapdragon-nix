@@ -70,5 +70,12 @@ in
   # ~2 s into every s2idle while a card was inserted (wake IRQ dp_hs_phy_irq, PDC 50). A card
   # reader shouldn't be a wake source. Measured 2026-12-03, notes/suspend.md.
   # (a udev "add" rule doesn't work: the platform device exists before udevd starts)
+  # The tmpfiles write alone is racy: when dwc3-qcom probes after tmpfiles-setup, its probe
+  # sets wakeup back to enabled (seen 2026-12-06: enabled at runtime, a suspend-then-hibernate
+  # woke after 0.2 s from PDC 50 and never reached the hibernate step). The "bind" uevent comes
+  # after probe, so the udev rule wins whichever order they run in.
   systemd.tmpfiles.rules = [ "w /sys/bus/platform/devices/a200000.usb/power/wakeup - - - - disabled" ];
+  services.udev.extraRules = ''
+    ACTION=="bind", SUBSYSTEM=="platform", KERNEL=="a200000.usb", ATTR{power/wakeup}="disabled"
+  '';
 }
