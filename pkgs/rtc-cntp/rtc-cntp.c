@@ -11,7 +11,14 @@
  * timer, so a CNTP deadline wakes the SoC from s2idle (measured: the CPU
  * subsystem leaves sleep 2 ticks after CVAL).
  *
- * Time base: system time. The alarm arms CNTP on CPU 0 for (alarm - now).
+ * At EL2 (slbounce, VHE) the kernel's tick is the EL2 physical timer
+ * (CNTHP, reached as CNTP_*_EL0 through E2H) and KVM owns the EL1 physical
+ * and virtual timer PPIs. The EL2 virtual timer (CNTHV, PPI 12) is unused:
+ * the DT has no interrupt for it. TrustZone's CPU_SUSPEND path takes CNTHV
+ * into the wake deadline as well (the EL3 monitor saves it), so the driver
+ * uses CNTHV there, with PPI 12 mapped directly.
+ *
+ * Time base: system time. The alarm arms the timer on CPU 0 for (alarm - now).
  * It wakes s2idle and fires while running; it does not survive poweroff or
  * hibernation (CNTP is lost when the SoC powers down).
  */
@@ -36,6 +43,31 @@
 #define CNTP_CTL_ISTATUS	BIT(2)
 #define ARCH_TIMER_PHYS_NONSECURE_IDX	1
 #define CNTPRTC_CPU		0
+#define CNTHV_PPI		12
+
+/* true at EL2: use CNTHV instead of CNTP */
+static bool use_cnthv;
+
+static u64 timer_ctl_read(void)
+{
+	return use_cnthv ? read_sysreg_s(SYS_CNTHV_CTL_EL2) : read_sysreg(cntp_ctl_el0);
+}
+
+static void timer_ctl_write(u64 v)
+{
+	if (use_cnthv)
+		write_sysreg_s(v, SYS_CNTHV_CTL_EL2);
+	else
+		write_sysreg(v, cntp_ctl_el0);
+}
+
+static void timer_cval_write(u64 v)
+{
+	if (use_cnthv)
+		write_sysreg_s(v, SYS_CNTHV_CVAL_EL2);
+	else
+		write_sysreg(v, cntp_cval_el0);
+}
 
 struct cntprtc {
 	struct rtc_device *rtc;
@@ -57,17 +89,18 @@ static void cntp_arm_local(void *arg)
 {
 	struct arm_args *a = arg;
 
-	write_sysreg(CNTP_CTL_IMASK, cntp_ctl_el0);
-	write_sysreg(read_sysreg(cntpct_el0) + a->ticks, cntp_cval_el0);
+	timer_ctl_write(CNTP_CTL_IMASK);
+	/* CNTVOFF_EL2 is zero at EL2 (el2_setup), so CNTHV counts like CNTPCT */
+	timer_cval_write(read_sysreg(cntpct_el0) + a->ticks);
 	isb();
-	write_sysreg(CNTP_CTL_ENABLE, cntp_ctl_el0);
+	timer_ctl_write(CNTP_CTL_ENABLE);
 	isb();
 	enable_percpu_irq(the->irq, IRQ_TYPE_NONE);
 }
 
 static void cntp_disarm_local(void *arg)
 {
-	write_sysreg(CNTP_CTL_IMASK, cntp_ctl_el0);
+	timer_ctl_write(CNTP_CTL_IMASK);
 	isb();
 }
 
@@ -90,9 +123,9 @@ static int cntprtc_program(struct cntprtc *c)
 
 static irqreturn_t cntprtc_irq(int irq, void *dev)
 {
-	if (!(read_sysreg(cntp_ctl_el0) & CNTP_CTL_ISTATUS))
+	if (!(timer_ctl_read() & CNTP_CTL_ISTATUS))
 		return IRQ_NONE;
-	write_sysreg(CNTP_CTL_IMASK, cntp_ctl_el0);	/* one shot */
+	timer_ctl_write(CNTP_CTL_IMASK);	/* one shot */
 	isb();
 	the->fires++;
 	the->alarm_enabled = false;
@@ -113,7 +146,7 @@ static int cntprtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 
 	rtc_time64_to_tm(c->alarm, &alrm->time);
 	alrm->enabled = c->alarm_enabled;
-	alrm->pending = !!(read_sysreg(cntp_ctl_el0) & CNTP_CTL_ISTATUS);
+	alrm->pending = !!(timer_ctl_read() & CNTP_CTL_ISTATUS);
 	return 0;
 }
 
@@ -147,9 +180,7 @@ static int cntprtc_probe(struct platform_device *pdev)
 	struct cntprtc *c;
 	int ret;
 
-	/* At EL2 the kernel's own timer is the physical one: leave it alone. */
-	if (is_kernel_in_hyp_mode())
-		return -ENODEV;
+	use_cnthv = is_kernel_in_hyp_mode();
 
 	c = devm_kzalloc(&pdev->dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
@@ -157,7 +188,18 @@ static int cntprtc_probe(struct platform_device *pdev)
 	np = of_find_compatible_node(NULL, NULL, "arm,armv8-timer");
 	if (!np)
 		return -ENODEV;
-	c->irq = irq_of_parse_and_map(np, ARCH_TIMER_PHYS_NONSECURE_IDX);
+	if (use_cnthv) {
+		struct of_phandle_args args = {
+			.np = of_irq_find_parent(np),
+			.args_count = 3,
+			.args = { 1 /* GIC_PPI */, CNTHV_PPI, IRQ_TYPE_LEVEL_LOW },
+		};
+
+		c->irq = args.np ? irq_create_of_mapping(&args) : 0;
+		of_node_put(args.np);
+	} else {
+		c->irq = irq_of_parse_and_map(np, ARCH_TIMER_PHYS_NONSECURE_IDX);
+	}
 	of_node_put(np);
 	if (c->irq <= 0)
 		return -ENXIO;
@@ -185,6 +227,9 @@ static int cntprtc_probe(struct platform_device *pdev)
 	ret = devm_rtc_register_device(c->rtc);
 	if (ret)
 		goto err_irq;
+	dev_info(&pdev->dev, "wake alarm on %s (irq %d)\n",
+		 use_cnthv ? "CNTHV, EL2 virtual timer" : "CNTP, EL1 physical timer",
+		 c->irq);
 	return 0;
 
 err_irq:
@@ -237,5 +282,5 @@ module_init(cntprtc_init);
 module_exit(cntprtc_exit);
 /* register after the PMIC RTC, so that one stays rtc0 (/dev/rtc) */
 MODULE_SOFTDEP("pre: rtc_pm8xxx");
-MODULE_DESCRIPTION("RTC wake alarm on the EL1 physical generic timer (CNTP)");
+MODULE_DESCRIPTION("RTC wake alarm on a free generic timer (CNTP at EL1, CNTHV at EL2)");
 MODULE_LICENSE("GPL");
