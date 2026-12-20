@@ -11,8 +11,8 @@
 # AEE_EBADPERMS (0x4e).
 { pkgs, ... }:
 let
-  base = pkgs.callPackage ./pkgs/fastrpc.nix { };
-  npu-profile = pkgs.callPackage ./pkgs/npu-profile { fastrpc = base; };
+  base = pkgs.callPackage ../pkgs/fastrpc.nix { };
+  npu-profile = pkgs.callPackage ../pkgs/npu-profile { fastrpc = base; };
 in
 {
   systemd.services.npu-load = {

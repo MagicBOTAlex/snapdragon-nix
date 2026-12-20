@@ -10,7 +10,7 @@ let
     "qcvss8380_pa.mbn"
   ];
   # Optional proprietary firmware: not part of this repository. Drop the
-  # vendor firmware tree in ./firmware-backup (gitignored) to install it.
+  # vendor firmware tree in ../firmware-backup (gitignored) to install it.
   fwPath = config.snapdragon.firmware.path;
   haveBlobs = fwPath != null && builtins.pathExists (fwPath + "/lib");
   acerFirmware = pkgs.runCommand "acer-a14-11m-firmware" { } ''

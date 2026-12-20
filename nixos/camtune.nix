@@ -14,7 +14,7 @@ let
   ipaConfigPath = "/etc/libcamera/ipa";
 in
 {
-  environment.etc."libcamera/ipa/simple/ov05c10.yaml".source = ./camera/ov05c10.yaml;
+  environment.etc."libcamera/ipa/simple/ov05c10.yaml".source = ../camera/ov05c10.yaml;
 
   # Login shells (cam, qcam, apps started from a session) ...
   environment.sessionVariables.LIBCAMERA_IPA_CONFIG_PATH = ipaConfigPath;

@@ -1,11 +1,11 @@
 # Kernel: the Tokor0 x1p42100 tree plus this platform's patches and config trim.
 # Built natively on the device and cross-compiled from an x86_64 builder
-# (../build-pkgs.nix), so the same flake works on both.
+# (../kernel/build-pkgs.nix), so the same flake works on both.
 { inputs, lib, ... }:
 let
   system = "aarch64-linux";
-  # native on the device, cross from an x86_64 builder (../build-pkgs.nix)
-  pkgs = import ../build-pkgs.nix { inherit inputs; };
+  # native on the device, cross from an x86_64 builder (../kernel/build-pkgs.nix)
+  pkgs = import ../kernel/build-pkgs.nix { inherit inputs; };
 
   upstream = (
     (import "${inputs.x1p42100-nixos}/modules/x1p42100.nix" {
@@ -18,7 +18,7 @@ let
     }
   ).packages.x1p-linux;
 
-  trim = import ../kernel-trim.nix { inherit lib; };
+  trim = import ../kernel/kernel-trim.nix { inherit lib; };
 
   kernel = upstream.override (old: {
     kernelPatches = old.kernelPatches ++ [

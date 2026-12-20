@@ -26,8 +26,8 @@ let
   fwDir = "qcom/x1p42100/ACER/A14-11M";
   dspFw = [ "qcadsp8380.mbn" "adsp_dtbs.elf" "qccdsp8380.mbn" "cdsp_dtbs.elf" ];
   dtbName = "qcom/x1p42100-acer-aspire-14-ai-el2.dtb";
-  npuKeepAwake = pkgs.callPackage ./pkgs/npu-keepawake {
-    fastrpc = pkgs.callPackage ./pkgs/fastrpc.nix { };
+  npuKeepAwake = pkgs.callPackage ../pkgs/npu-keepawake {
+    fastrpc = pkgs.callPackage ../pkgs/fastrpc.nix { };
   };
 in
 {

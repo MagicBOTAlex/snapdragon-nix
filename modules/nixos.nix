@@ -1,5 +1,5 @@
 # The platform as a NixOS module: kernel, device tree, out-of-tree modules and
-# the hardware features in ../*.nix. Host personalisation (users, hostname,
+# the hardware features in ../nixos/*.nix. Host personalisation (users, hostname,
 # desktop) belongs in the downstream configuration, not here.
 { config, inputs, lib, ... }:
 let
@@ -18,8 +18,8 @@ in
     {
       imports = [
         inputs.x1p42100-nixos.modules.nixos.x1p
-        ../firmware-option.nix
-        ../aspire14.nix
+        ../nixos/firmware-option.nix
+        ../nixos/aspire14.nix
       ];
 
       hardware.deviceTree.dtbSource = dtb;

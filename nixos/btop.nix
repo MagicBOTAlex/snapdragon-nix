@@ -11,8 +11,8 @@
     (final: prev: {
       btop = prev.btop.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
-          ./patches/btop/0001-linux-add-Qualcomm-Adreno-msm-GPU-support.patch
-          ./patches/btop/0002-linux-show-the-Qualcomm-Hexagon-NPU-CDSP-next-to-the-GPUs.patch
+          ../patches/btop/0001-linux-add-Qualcomm-Adreno-msm-GPU-support.patch
+          ../patches/btop/0002-linux-show-the-Qualcomm-Hexagon-NPU-CDSP-next-to-the-GPUs.patch
         ];
       });
     })

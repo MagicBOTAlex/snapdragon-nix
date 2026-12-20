@@ -3,7 +3,7 @@
 # fastrpc.ko, /dev/fastrpc-cdsp{,-secure}) already works.
 { config, pkgs, lib, ... }:
 let
-  fastrpc = pkgs.callPackage ./pkgs/fastrpc.nix { };
+  fastrpc = pkgs.callPackage ../pkgs/fastrpc.nix { };
 
   # The DSP-side files MUST come from the same CDSP build as the firmware the
   # kernel boots (qcom/x1p42100/ACER/A14-11M/qccdsp8380.mbn from

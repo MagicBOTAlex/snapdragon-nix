@@ -46,6 +46,6 @@ local fragments:
 
 ## Kernel configuration
 
-`kernel-trim.nix` trims subsystems that cannot exist on this board (other
+`kernel/kernel-trim.nix` trims subsystems that cannot exist on this board (other
 boards' sensors, CAN, NFC, legacy WAN, PCMCIA, DSI/SPI panels, unusual
 filesystems) while keeping USB, Qualcomm, netfilter and containers/KVM.

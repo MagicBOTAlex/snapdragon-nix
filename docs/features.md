@@ -29,7 +29,7 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 
 - Adreno via Mesa: Vulkan and OpenCL (rusticl) work.
 - Iris (video decode/encode) with the Purwa firmware.
-- `gpu.nix` adds the OpenCL ICD and the usual diagnostics.
+- `nixos/gpu.nix` adds the OpenCL ICD and the usual diagnostics.
 
 ## NPU / CDSP
 
@@ -63,7 +63,7 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 ## Embedded controller
 
 - Acer EC driver: fan curve, mic-mute key and the mic/airplane LEDs.
-- `ec-fan.nix` is an optional user-space feeder; the kernel driver is the
+- `nixos/ec-fan.nix` is an optional user-space feeder; the kernel driver is the
   normal path.
 
 ## Thermal

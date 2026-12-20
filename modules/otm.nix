@@ -2,8 +2,8 @@
 { inputs, config, ... }:
 let
   system = "aarch64-linux";
-  # native on the device, cross from an x86_64 builder (../build-pkgs.nix)
-  pkgs = import ../build-pkgs.nix { inherit inputs; };
+  # native on the device, cross from an x86_64 builder (../kernel/build-pkgs.nix)
+  pkgs = import ../kernel/build-pkgs.nix { inherit inputs; };
   kernel = config.flake.packages.${system}.kernel;
 
   acerEc = pkgs.callPackage ../pkgs/acer-aspire-ai-ec { inherit kernel; };

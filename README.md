@@ -64,13 +64,17 @@ modules/
   dtb.nix           device tree for both board variants
   otm.nix           out-of-tree kernel modules (EC, HID, battmgr)
   nixos.nix         flake.nixosModules.aspire14
-aspire14.nix        the NixOS platform module (imports the rest)
-battery.nix …       per-subsystem modules (see docs/features.md)
+nixos/
+  aspire14.nix      the NixOS platform module (imports the rest)
+  battery.nix …     per-subsystem modules (see docs/features.md)
+  firmware-option.nix  the optional vendor firmware path
+kernel/
+  build-pkgs.nix    native or cross package set for kernel and modules
+  kernel-trim.nix   generated kernel config trim
 patches/            kernel and device-tree patches
 dts/                board device-tree fragments
 pkgs/               out-of-tree drivers and helpers
 camera/             libcamera tuning data
-firmware-option.nix the optional vendor firmware path
 docs/               features, patches, hibernation
 lab/                bring-up workshop: test notes, measurement tools,
                     ESP32 sketches for the test bench (lab/README.md)
@@ -96,7 +100,7 @@ nix build .#packages.aarch64-linux.dtb
 ```
 
 On an x86_64 machine, **impure** evaluation switches the kernel and the
-out-of-tree modules to a cross compiler (`build-pkgs.nix`), which is much
+out-of-tree modules to a cross compiler (`kernel/build-pkgs.nix`), which is much
 faster than building on the device. Copy the result over afterwards:
 
 ```sh

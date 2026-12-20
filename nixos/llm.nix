@@ -8,6 +8,6 @@
 { pkgs, ... }:
 {
   environment.systemPackages = [
-    (pkgs.callPackage ./pkgs/llama-cpp-oryon.nix { })
+    (pkgs.callPackage ../pkgs/llama-cpp-oryon.nix { })
   ];
 }
