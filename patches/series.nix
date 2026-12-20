@@ -356,6 +356,10 @@
         why = "EL2: the PCIe SMMU keeps the boot kernel's tables after a restore, so every NVMe command times out.";
       }
       {
+        stem = "2671-PM-hibernate-write-the-signature-reset-through-the-disk-cache";
+        why = "The signature reset at load time could stay in the NVMe cache, so a failed restore came back on every power cycle.";
+      }
+      {
         stem = "2660-input-pm8941-pwrkey-skip-release-only-glitch";
         where = "module:pm8941-pwrkey";
         group = "input";

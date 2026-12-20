@@ -1,0 +1,33 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] PM: hibernate: write the signature reset through the disk cache
+
+When the boot kernel finds an image it puts the original swap signature
+back before loading it, with a plain synchronous write. On a disk with a
+volatile write cache (NVMe) that write can stay in the cache. If the
+restored system then hangs and the machine is power cycled, the old
+hibernation signature is still on the medium and the same image is
+restored again on every boot, with no way out short of "noresume".
+
+Seen on the Acer Aspire 14 AI (X1P42100): a broken restore came back after
+every hard power cycle. Use FUA for the reset so it reaches the medium
+before the image is loaded.
+
+---
+--- a/kernel/power/swap.c
++++ b/kernel/power/swap.c
+@@ -1598,8 +1598,13 @@
+ 		if (!memcmp(HIBERNATE_SIG, swsusp_header->sig, 10)) {
+ 			memcpy(swsusp_header->sig, swsusp_header->orig_sig, 10);
+ 			swsusp_header_flags = swsusp_header->flags;
+-			/* Reset swap signature now */
+-			error = hib_submit_io_sync(REQ_OP_WRITE | REQ_SYNC,
++			/*
++			 * Reset swap signature now. Write it through the disk's
++			 * volatile cache: if the restore fails and the machine is
++			 * power cycled, a signature still in the cache comes back
++			 * and the same image is loaded again on every boot.
++			 */
++			error = hib_submit_io_sync(REQ_OP_WRITE | REQ_SYNC | REQ_FUA,
+ 						swsusp_resume_block,
+ 						swsusp_header);
+ 		} else {
