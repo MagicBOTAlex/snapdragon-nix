@@ -336,6 +336,11 @@ in
   '';
   boot.kernelModules = [ "cdc_acm" "system_heap" ];  # system_heap: webcam SoftISP, below
 
+  # Offload RCU callbacks to kthreads on every CPU. The kernel has RCU_LAZY=y, but lazy
+  # callbacks only apply to offloaded CPUs. Measured idle with the screen off, same uptime:
+  # arch_timer 1481 -> 319 IRQ/s, context switches 1576 -> 524/s, rcu wakeups 68 -> 16/s.
+  boot.kernelParams = [ "rcu_nocbs=all" ];
+
   environment.systemPackages = with pkgs; [
     git vim htop pciutils usbutils mesa-demos dtc iw efibootmgr alsa-utils
     libcamera  # `cam -l` / `cam -c1 --capture` for the front webcam

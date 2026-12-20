@@ -23,7 +23,9 @@ in
     environment.ADSP_LIBRARY_PATH = "/etc/qcom/dsp/cdsp";
     serviceConfig = {
       Type = "simple";
-      ExecStart = "${npu-profile}/bin/npu-profile -i 1000 -l -w /run/npu-load";
+      # -q: no per-sample stdout line; one journal entry per second kept
+      # journald dirtying its files around the clock.
+      ExecStart = "${npu-profile}/bin/npu-profile -i 1000 -l -q -w /run/npu-load";
       Restart = "on-failure";
       RestartSec = 5;
       # A crashed CDSP must not turn this into a restart loop.

@@ -78,6 +78,15 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   USB devices that keep signalling (e.g. a busy USB-A gadget) end the suspend early.
 - ramoops/console-pstore is configured for crash capture.
 
+## Idle power
+
+- `rcu_nocbs=all` offloads RCU callbacks, so the built-in lazy RCU takes effect. Idle with
+  the screen off: timer IRQs 1481 → 319/s, context switches 1576 → 524/s. s2idle still
+  reaches DRIPS.
+- USB controllers use runtime PM `auto` (udev). An idle controller's GDSC and clocks go off
+  after 5 s. The card reader resumes on access.
+- `npu-load` runs `npu-profile -q`, which keeps one journal line per second out of the log.
+
 ## Hibernate
 
 - Opt-in (`snapdragon.hibernate.enable`), with swap and the resume location
@@ -102,6 +111,8 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
     then sends one modern-standby edge pair. Without that the EC keeps the light fully on
     and ignores the key.
   - It can be disabled with `acer_aspire_ai_ec.kbd_ready=0`.
+  - `acer_aspire_ai_ec.kbd_timeout=<1-255>` sets the idle-off delay in seconds (EC RAM
+    `0x06`) at probe and on resume. Unset, the EC's own 30 s applies.
 - `nixos/ec-fan.nix` is an optional user-space feeder; the kernel driver is the
   normal path.
 

@@ -65,6 +65,7 @@
 #define ACER_EC_TRT_MAX			120
 #define ACER_EC_F1SL			0x9a	/* fan 1 RPM, 16-bit LE */
 #define ACER_EC_F2SL			0x9c	/* fan 2 RPM, 16-bit LE */
+#define ACER_EC_KBTO			0x06	/* keyboard backlight idle-off, s */
 #define ACER_EC_ECDR			0xa3	/* device ready flags */
 #define ACER_EC_ECDR_KBD		BIT(6)	/* keyboard powered (ECKB._PS0) */
 #define ACER_EC_CSST			0xa6	/* modern standby notify */
@@ -149,6 +150,10 @@ MODULE_PARM_DESC(standby_notify, "Send modern standby enter/exit (EC 0xA6) on su
 static bool kbd_ready = true;
 module_param(kbd_ready, bool, 0444);
 MODULE_PARM_DESC(kbd_ready, "Tell the EC the keyboard is powered (EC 0xA3 bit 6, like ECKB._PS0) so it runs the F11 backlight levels and idle-off itself (default: on)");
+
+static unsigned int kbd_timeout;
+module_param(kbd_timeout, uint, 0444);
+MODULE_PARM_DESC(kbd_timeout, "Keyboard backlight idle-off in seconds, 1-255, set at probe and resume (default: 0 = keep the EC's 30 s)");
 
 /* the A14 EC reports a second, independently moving tach at 0x9C/0x9D */
 static bool fan2 = true;
@@ -811,6 +816,13 @@ static int acer_ec_kbd_mark_ready(struct acer_ec *ec)
 	int ret;
 
 	guard(mutex)(&ec->lock);
+
+	/* the EC re-reads the timeout each time its idle timer restarts */
+	if (kbd_timeout) {
+		ret = acer_ec_ram_write(ec, ACER_EC_KBTO, min(kbd_timeout, 255U));
+		if (ret)
+			return ret;
+	}
 
 	ret = acer_ec_ram_read(ec, ACER_EC_ECDR, &val);
 	if (ret)
