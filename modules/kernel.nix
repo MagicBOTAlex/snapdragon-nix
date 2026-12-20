@@ -1,4 +1,7 @@
-# Kernel: the Tokor0 x1p42100 tree plus this platform's patches and config trim.
+# Kernel: Tokor0's x1p42100 kernel derivation and config
+# (github.com/Tokor0/x1p42100-nixos, modules/x1p42100.nix) on Jens Glathe's
+# linux_ms_dev_kit tree (the linux-src input), plus this platform's patches
+# and config trim.
 # Built natively on the device and cross-compiled from an x86_64 builder
 # (../kernel/build-pkgs.nix), so the same flake works on both.
 { inputs, lib, ... }:
@@ -7,6 +10,24 @@ let
   # native on the device, cross from an x86_64 builder (../kernel/build-pkgs.nix)
   pkgs = import ../kernel/build-pkgs.nix { inherit inputs; };
 
+  # The version of the linux-src tree. Tokor0's module hardcodes its own copy;
+  # the override below replaces it with this one, so a kernel bump is
+  # `nix flake update linux-src` plus this string. Checked against the
+  # source's Makefile so a bump cannot leave it stale.
+  kernelVersion = "7.3.3";
+  srcVersion =
+    let
+      lines = lib.splitString "\n" (builtins.readFile "${inputs.linux-src}/Makefile");
+      field =
+        name:
+        lib.findFirst (v: v != null) (throw "linux-src Makefile has no ${name}") (
+          map (l: lib.mapNullable builtins.head (builtins.match "${name} =[ ]*(.*)" l)) lines
+        );
+    in
+    "${field "VERSION"}.${field "PATCHLEVEL"}.${field "SUBLEVEL"}${field "EXTRAVERSION"}";
+
+  # Tokor0's module, given his own inputs. His nixpkgs and linux-src follow
+  # ours (flake.nix), so it builds from the pins in this flake.
   upstream = (
     (import "${inputs.x1p42100-nixos}/modules/x1p42100.nix" {
       inputs = inputs.x1p42100-nixos.inputs;
@@ -34,6 +55,10 @@ let
     '';
 
   kernel = upstream.override (old: {
+    version =
+      assert lib.assertMsg (kernelVersion == srcVersion)
+        "modules/kernel.nix: kernelVersion ${kernelVersion} does not match linux-src (${srcVersion})";
+      kernelVersion;
     kernelPatches = old.kernelPatches ++ [
       {
         # eDP was driven at 6 bpc after boot, before the link caps were read.

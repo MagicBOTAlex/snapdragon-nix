@@ -6,7 +6,7 @@ let
 
   dtb = pkgs.stdenvNoCC.mkDerivation {
     name = "acer-aspire-14-ai-dtb";
-    src = inputs.x1p42100-nixos.inputs.linux-src;
+    src = inputs.linux-src;
     patches = [
       (pkgs.runCommand "aspire-dts-only.patch" { nativeBuildInputs = [ pkgs.patchutils ]; } ''
         filterdiff -x '*/Makefile' ${../patches/2512-arm64-dts-qcom-Add-the-Acer-Aspire-14-AI-and-16-AI.patch} > $out

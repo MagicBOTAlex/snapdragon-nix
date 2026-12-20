@@ -201,10 +201,8 @@
       "inputs": {
         "flake-parts": "flake-parts",
         "import-tree": "import-tree",
-        "nixpkgs": [
-          "x1p42100-nixos",
-          "nixpkgs"
-        ],
+        "linux-src": "linux-src",
+        "nixpkgs": "nixpkgs",
         "x1p42100-nixos": "x1p42100-nixos"
       }
     },
@@ -288,8 +286,12 @@
         "arm-sysreg-xml": "arm-sysreg-xml",
         "flake-parts": "flake-parts_2",
         "import-tree": "import-tree_2",
-        "linux-src": "linux-src",
-        "nixpkgs": "nixpkgs",
+        "linux-src": [
+          "linux-src"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
         "qebspil-src": "qebspil-src",
         "slbounce-src": "slbounce-src",
         "slim5x-firmware": "slim5x-firmware",
