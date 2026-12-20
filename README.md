@@ -137,6 +137,7 @@ modules/
   dtb.nix           device tree for both board variants
   otm.nix           out-of-tree kernel modules (EC, HID, battmgr, camera sensors, ...)
   userspace.nix     patched userspace programs (btop, ffmpeg, libcamera, ...)
+  checks.nix        flake checks: everything above, built in one go
   nixos.nix         flake.nixosModules.aspire14
 nixos/
   aspire14.nix      the NixOS platform module (imports the rest)
@@ -212,6 +213,19 @@ For repeated kernel builds (patch work), `SNAPDRAGON_CCACHE=1` with `--impure`
 compiles through ccache. The builder needs `/var/cache/ccache` (group `nixbld`,
 writable) in nix's `extra-sandbox-paths`. After the first run, a rebuild with a
 changed patch takes about 5 minutes instead of 20.
+
+The flake checks are the kernel, the device tree, every out-of-tree module and every
+patched program: everything this flake builds itself. On the desktop:
+
+```sh
+nix flake check --impure                         # evaluate everything, build the checks
+nix build --impure .#checks.x86_64-linux.kernel  # one of them
+```
+
+`checks.x86_64-linux` holds the same aarch64 derivations as `checks.aarch64-linux`, as with
+the packages: with `--impure` the kernel and its modules are cross-compiled, the rest is
+built for aarch64 (binfmt or the binary cache). They are the derivations the system uses, so a
+passing check run leaves in the store what a deploy needs.
 
 ## Optional vendor firmware
 
