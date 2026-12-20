@@ -87,6 +87,41 @@ Not working yet:
   `spk-protect` boot entry. Without it the kernel gain caps and the high-pass/limiter sink
   protect the speakers (`lab/notes/dsp-speaker-protection.md`).
 
+## Benchmarks
+
+### Battery (2026-12-06)
+
+61 Wh full charge, screen at 55 %, no sound, sleep inhibited. Averages of `power_now` on
+battery. Raw data and method: `docs/features.md` (Battery and charging).
+
+| Load | Draw | Battery life implied |
+|---|---:|---:|
+| Idle, desktop, screen on | 3.6 W | about 17 h |
+| 1080p30 H.264 video in mpv (software decode) | 4.6 W | about 13 h |
+| All 8 cores busy (`stress-ng` matrixprod, max 72 °C) | 26.7 W | about 2.3 h |
+| s2idle, 20 min | about 1.8 W (coarse) | about 34 h |
+
+The charge limit works: with `charge_control_end_threshold` = 80, charging from 42 % stopped
+at 80 % after 28 min (peak about 39 W in) and held there on the charger.
+
+### LLMs with llama.cpp (2026-12-03)
+
+Gemma 3 270M, `llama-bench` pp512 / tg128, tokens per second (mean of 3 runs). CPU and Vulkan
+use the packaged `llama-cpp-oryon`, and the NPU uses the `ggml-hexagon` HTP0 backend on the
+Hexagon v73 CDSP. Details: `lab/notes/test-llamacpp-matrix.md`, `lab/notes/test-npu-gemma.md`.
+
+| Backend | Q8_0 prompt | Q8_0 generate | Q4_0 prompt | Q4_0 generate |
+|---|---:|---:|---:|---:|
+| CPU, 8 Oryon cores | 905 | 234 | 932 | **263** |
+| GPU, Adreno X1-45 (Vulkan, turnip) | 1,009 | 67 | 1,039 | 63 |
+| NPU, Hexagon HTP0 | **11,229** | 150 | **11,354** | 186 |
+
+The NPU prefills about 12× faster than the CPU, and the CPU generates fastest. Splitting layers
+between devices is slower than either pure mode.
+
+Gemma 4 26B-A4B (QAT Q4_0, 14.4 GB, MoE with 3.8 B active parameters) on the CPU only, 8 threads:
+156 t/s prompt (pp512), 29 t/s generate (tg128). Details: `lab/notes/test-gemma4-26b.md`.
+
 ## Layout
 
 ```
