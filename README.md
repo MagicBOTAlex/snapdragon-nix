@@ -47,6 +47,8 @@ All of this was tested on the unit above.
 | Video decode/encode (Iris) | works; H.264/HEVC encode at 720p and 1080p through the patched `ffmpeg` that `nixos/iris.nix` installs |
 | NPU / CDSP (FastRPC) at EL1 | works |
 | Suspend (s2idle) | works; reaches CX collapse and DDR low power (DRIPS), see `lab/notes/drips-residency.md` |
+| Power off | works since 73f6041 (before that it rebooted, see `docs/troubleshooting.md`) |
+| Timed wake (RTC alarm) | works with lab modules, driver not in this repo yet: s2idle via the CPU timer, poweroff/hibernate via the ADSP's ACPI time-and-alarm timers (`docs/troubleshooting.md`) |
 | Battery, charge limit, AC state | works |
 | EC: fan curve, LEDs, mic-mute key | works |
 | Keyboard backlight (F11 levels, idle auto-off) | works (EC-driven) |
@@ -54,7 +56,8 @@ All of this was tested on the unit above.
 | USB-C, USB-A, USB Ethernet | works |
 | Keyboard, touchpad, lid | works |
 
-Hibernate (S4) is opt-in, see `docs/hibernate.md`. Not supported: the fingerprint
+Hibernate (S4) is opt-in, see `docs/hibernate.md`. Suspend-then-hibernate runs end to end with the
+lab wake modules; one resume after it left the ADSP link broken (open, `docs/hibernate.md`). Not supported: the fingerprint
 reader and TPM have no driver here.
 
 Not working yet:
@@ -149,6 +152,10 @@ provides and the NPU user-space pieces are skipped.
 
 - `docs/features.md` — what each subsystem does and how it was verified
 - `docs/patches.md` — the kernel and device-tree patches
+- `docs/hibernate.md` — hibernation: what works, every fix, how to check a cycle
+- `docs/troubleshooting.md` — hard-to-find problems by symptom (poweroff reboots, wake alarm,
+  silent resets) and how each was found
+- `lab/notes/` — dated test and debugging notes
 
 ## License
 

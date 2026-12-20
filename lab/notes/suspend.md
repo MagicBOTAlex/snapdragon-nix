@@ -66,6 +66,10 @@ Toplevel: kernel `k2dqwxgnidpls8h25ycq47s46r3sgsln-linux-…-7.3.3` (identical t
 
 ## RTC wake: not possible
 
+**Update 2026-12-06:** timed wake works another way: a CPU-timer (CNTP) rtc device for s2idle, and the
+ADSP time-and-alarm timers for poweroff/hibernate, both as lab modules. See
+`docs/troubleshooting.md` ("Wake alarm"). The rtc-pm8xxx alarm itself stays unusable as described below.
+
 `/sys/class/rtc/rtc0` (`rtc-pm8xxx`, pmk8550) has **no `wakealarm`** [V], because `hamoa-pmics.dtsi` marks it
 `qcom,no-alarm; /* alarm owned by ADSP */` [V]. `rtcwake -m freeze -s 30` fails ("wakealarm not supported").
 Removing `qcom,no-alarm` would fight the ADSP over the alarm, so this branch doesn't do it.

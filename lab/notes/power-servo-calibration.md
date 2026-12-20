@@ -49,6 +49,10 @@ firmware/power-servo/build/power-servo.ino.bin`. Verify with `aspire-power statu
 
 ## Spontaneous power-on (open issue, unrelated to the servo)
 
+**Resolved 2026-12-06:** it was not a wake. Every poweroff was a crash and reset at
+`device_shutdown()`: `vreg_l3j_0p8`, a QREF supply, was switched off. Fixed by 73f6041, see
+`docs/troubleshooting.md`. The candidates below are kept for history.
+
 After a clean `systemctl poweroff` at 02:59:25 the unit **cold-booted by itself ~70 s later**
 (03:00:36) with no user or servo action.
 

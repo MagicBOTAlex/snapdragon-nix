@@ -23,9 +23,24 @@ real restore (same `boot_id`, camera on the screen):
 
 ## What doesn't
 
-- The power-off at the end of the image write is a reset (PSCI SYSTEM_OFF):
-  the laptop boots again right away and resumes. EFI one-shot boot variables
-  don't survive it.
+- Fixed 2026-12-06: the power-off at the end of the image write used to be a
+  reset, so the laptop booted again right away and resumed. The cause was Linux
+  switching off `vreg_l3j_0p8` (a QREF supply) at shutdown. Since 73f6041 it
+  stays off (PMIC: SHUTDOWN 0x04) until the power button or a wake alarm turns it on.
+  See `docs/troubleshooting.md`.
+- Suspend-then-hibernate (2026-12-06, lab wake modules, on battery): s2idle, a CPU-timer wake
+  after `HibernateDelaySec`, image write, power-off, then a scheduled power-on and restore
+  (same `boot_id`). That restore left the ADSP glink broken:
+  - "Unable to insert channel into rcid list";
+  - duplicate `APPS_ADSP_PWR_LMTS_GLINK_PORT`/`PMIC_LOGS_ADSP_APPS` devices;
+  - SCMI timeouts;
+  - "intent request timed out" every ~30 s;
+  - battmgr reads failing with -110.
+
+  Three plain hibernate restores before it were clean. It is intermittent, or specific to the
+  battery or to s2idle before the hibernate. Open.
+- After a hibernate power-on the PMIC log shows two firmware hard-reset cycles
+  instead of the usual one. It is harmless so far, and unexplained.
 - Rebooting from a restored session can hang in shutdown.
 
 ## Why it needs extra parts

@@ -126,9 +126,23 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - `pd_ignore_unused` / `clk_ignore_unused` (set by the upstream module) were tested off:
   everything works, including s2idle with DRIPS. No clock or domain is kept on by them, so
   they stay.
-- RTC: the clock works, but there is no wake alarm. The alarm belongs to the ADSP: the DT
-  says `qcom,no-alarm`, and without it the SPMI arbiter refuses the alarm interrupt (-EPERM).
-  `rtcwake` and suspend-then-hibernate cannot work.
+- RTC: the clock works. `rtc-pm8xxx` has no alarm: the DT says `qcom,no-alarm`, and without it
+  the SPMI arbiter refuses the alarm interrupt (-EPERM). The alarm belongs to the ADSP.
+  Timed wake works with lab modules (verified 2026-12-06, not in this repo yet):
+  - s2idle: an rtc device on the CPU's EL1 physical timer (CNTP) wakes it, so `rtcwake -m freeze`
+    and alarmtimer work;
+  - poweroff and hibernate: the ADSP's ACPI time-and-alarm timers over pmic_glink power the laptop
+    on (AC timer on the charger, DC timer on battery).
+
+  Details: `docs/troubleshooting.md`.
+
+## Power off
+
+- Plain `systemctl poweroff` stays off. The PMIC logs reset type SHUTDOWN 0x04.
+- Until 73f6041 it rebooted instead: Linux switched off `vreg_l3j_0p8`, which also feeds the QREF
+  reference clocks, during `device_shutdown()`, and the SoC reset. The same bug made a spurious
+  power-key press look like a reboot. `dts/aspire14-qref-supply.dtsi` keeps the rail on. Story and
+  method: `docs/troubleshooting.md`.
 
 ## Hibernate
 
@@ -138,6 +152,10 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   battery readings, Wi-Fi, Bluetooth/BLE, camera, video decode, GPU,
   watchdog.
 - s2idle in the restored session works too (power-button wake).
+- The final power-off really powers off (since 73f6041), so the laptop stays off until woken.
+- A scheduled wake from hibernate (ADSP time-and-alarm timer, lab module) powered the laptop on and
+  resumed it, and suspend-then-hibernate ran end to end. Open: after one suspend-then-hibernate
+  resume the ADSP glink was broken (see `docs/hibernate.md`).
 
 ## Battery and charging
 
