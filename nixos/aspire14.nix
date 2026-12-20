@@ -269,6 +269,8 @@ in
   boot.loader = {
     systemd-boot.enable = true;
     systemd-boot.configurationLimit = 5;
+    # no menu wait: boot the default at once; hold a key (e.g. space) at power-on for the menu
+    timeout = 0;
     efi.canTouchEfiVariables = false;
   };
 
