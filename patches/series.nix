@@ -206,7 +206,7 @@
   ]
   # Hibernation (S4) fixes, see docs/hibernate.md. Each one is a no-op
   # outside hibernation except 2638, which only takes effect with the
-  # linux,gic-lpi-tables reserved region from dts/aspire14-gic-lpi.dtsi.
+  # linux,gic-lpi-tables reserved region from dts/aspire14-gic-lpi.dtso.
   # The audio ones (2631, 2643, 2644, 2646, 2648, 2651) make the sound stack
   # reloadable, which nixos/hibernate.nix relies on: it unloads audio around
   # the image.
@@ -311,7 +311,7 @@
       {
         stem = "2660-input-pm8941-pwrkey-skip-release-only-glitch";
         group = "input";
-        why = "The Fn key's glitch on KPDPWR became a synthetic power-key press and powered the machine off (needs dts/aspire14-pwrkey-quirk.dtsi).";
+        why = "The Fn key's glitch on KPDPWR became a synthetic power-key press and powered the machine off (needs dts/aspire14-pwrkey-quirk.dtso).";
       }
     ];
 

@@ -2,6 +2,12 @@
  * the host's SoC Tj (not fed on Linux yet), so throttle in software before LMh/critical.
  * cpuss sensors read ~7-8 °C below the hottest per-core sensors (gen 8 stress test:
  * cores 94-96 °C at cpuss 86-88 °C), so passive at 84 °C keeps cores around 91-92 °C. */
+
+#include <dt-bindings/thermal/thermal.h>
+
+/dts-v1/;
+/plugin/;
+
 &{/thermal-zones/cpuss0-top-thermal} {
 	polling-delay-passive = <250>;
 

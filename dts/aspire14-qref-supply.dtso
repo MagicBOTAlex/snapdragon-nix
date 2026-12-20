@@ -6,6 +6,10 @@
 // off, the reference clocks went away under the still-running PCIe/NoC, and
 // the SoC hard-reset before PSCI SYSTEM_OFF was reached, so "poweroff"
 // rebooted (PMIC PON log: PS_HOLD, reset type HARD 0x07). Keep it on.
+
+/dts-v1/;
+/plugin/;
+
 &vreg_l3j_0p8 {
 	regulator-always-on;
 };

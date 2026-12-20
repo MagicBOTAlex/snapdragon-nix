@@ -3,6 +3,10 @@
 // addresses: once LPIs are enabled the redistributors cannot be re-pointed.
 // 1 MiB at the top of the 0x880000000 DRAM bank: 64K property table + 8x64K
 // pending tables. Mapped (no no-map); the kernel just never allocates it.
+
+/dts-v1/;
+/plugin/;
+
 &{/reserved-memory} {
 	gic_lpi_tables: gic-lpi-tables@8fff00000 {
 		compatible = "linux,gic-lpi-tables";

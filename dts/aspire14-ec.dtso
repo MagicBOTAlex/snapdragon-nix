@@ -2,6 +2,12 @@
  * Fan control needs the SoC temperature fed into EC RAM 0xB0/0xB1; the acer-aspire-ai-ec
  * driver does that. EC SCI = GIO0._AEI pin 0x140 = tlmm 66, Edge,
  * ActiveLow, ExclusiveAndWake. Not "qcom,hamoa-crd-ec": different protocol. */
+
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/dts-v1/;
+/plugin/;
+
 &i2c5 {
 	embedded-controller@70 {
 		compatible = "acer,aspire-14-ai-ec";

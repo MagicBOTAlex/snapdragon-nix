@@ -10,9 +10,16 @@
  * Torch current is capped at 50 mA per output: at maximum exposure that
  * already lifts a dark room from mean 32 to 90 (of 255).
  */
+
+#include <dt-bindings/clock/qcom,x1e80100-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/phy/phy.h>
 #include <dt-bindings/leds/common.h>
 
-/ {
+/dts-v1/;
+/plugin/;
+
+&{/} {
 	vreg_cam_ir: regulator-cam-ir {
 		compatible = "regulator-fixed";
 		regulator-name = "VREG_CAM_IR";

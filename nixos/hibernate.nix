@@ -7,7 +7,7 @@
 # boot; everything that keeps state in hardware or firmware is reset while the
 # restored kernel still believes it is unchanged. The kernel side is handled
 # by patches 2631-2654 (patches/series.nix) and the fixed LPI table region
-# (dts/aspire14-gic-lpi.dtsi). This module adds the parts that
+# (dts/aspire14-gic-lpi.dtso). This module adds the parts that
 # need the boot kernel (initrd) or userspace. Details: docs/hibernate.md.
 { config, lib, pkgs, ... }:
 let

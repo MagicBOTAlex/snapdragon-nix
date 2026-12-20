@@ -3,7 +3,7 @@
 # notes/suspend.md.
 { pkgs, ... }:
 let
-  # Must match dts/aspire14-ramoops.dtsi.
+  # Must match dts/aspire14-ramoops.dtso.
   ramoopsBase = "0x900000000";
   ramoopsEnd = "0x9000fffff";
 in

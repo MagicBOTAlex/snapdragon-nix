@@ -76,7 +76,7 @@ in
       '';
 
       # The pmic-glink node now references the SDAM charge-limit cells
-      # (dts/aspire14-battery.dtsi). pmic_glink can probe in the initrd (via
+      # (dts/aspire14-battery.dtso). pmic_glink can probe in the initrd (via
       # pmic_glink_altmode), and fw_devlink makes it wait for its nvmem
       # supplier, so ship the SDAM driver in the initrd too.
       boot.initrd.availableKernelModules = [ "nvmem_qcom_spmi_sdam" ];

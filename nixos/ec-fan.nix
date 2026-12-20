@@ -8,7 +8,7 @@
 # lenovo-yoga-slim7x-gen11-ec.
 #
 # SUPERSEDED by the kernel driver acer-aspire-ai-ec (pkgs/acer-aspire-ai-ec, DT node in
-# dts/aspire14-ec.dtsi), which does the same feed in kernel. This
+# dts/aspire14-ec.dtso), which does the same feed in kernel. This
 # userspace feeder is kept as a fallback behind `aspire.ecFanFeeder.enable` (default off).
 # Never enable both: they would fight over EC 0xB0/0xB1 (i2ctransfer uses I2C_RDWR, which
 # the driver binding 2-0070 does not block). If you enable this, boot with

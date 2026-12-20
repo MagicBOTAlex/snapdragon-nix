@@ -5,6 +5,10 @@
  * release-only PON events on this board; real presses still latch the
  * status bit and are reported normally.
  */
+
+/dts-v1/;
+/plugin/;
+
 &pon_pwrkey {
 	qcom,no-synthetic-press;
 };

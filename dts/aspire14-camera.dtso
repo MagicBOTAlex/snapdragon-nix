@@ -1,9 +1,12 @@
-
 /* Front camera orientation. The OV05C10 init table reads the array out mirrored and
  * flipped (page 1 0x32 = 0x03), which on this module gives a picture rotated 180°. The
  * driver's HFLIP/VFLIP controls default to no flip, and that readout is upright here, so
  * the delivered image needs no rotation. libcamera sets the flips itself from this value.
  */
+
+/dts-v1/;
+/plugin/;
+
 &cci1_i2c1 {
 	camera@10 {
 		rotation = <0>;
