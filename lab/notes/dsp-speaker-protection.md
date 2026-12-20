@@ -1,75 +1,76 @@
-# DSP speaker protection: SP module in the speaker graph (2026-12-05, gen 92)
+# DSP speaker protection with V/I feedback (2026-12-05, gen 94-96)
 
 ## Result
-The ADSP's AudioReach speaker protection module (SP, `MODULE_ID_SPEAKER_PROTECTION`
-0x070010E2) runs in the WSA speaker graph with a full static calibration (thermal and
-excursion model, R0/T0; 18 params, 5888 bytes). Verified without producing sound
-(`lab/tools/laptop/sptest.sh`): graph open, prepare and 3 s of `/dev/zero` with the WSA
-digital mutes on, digital volumes 0, both WSA884x DACs off and PA volume 0.
+The ADSP's AudioReach speaker protection runs on the Acer with live V/I feedback, in the
+**`spk-protect` boot entry** (`nixos/speaker-vi.nix`):
+- SP RX (`0x070010E2`) in the WSA speaker graph, SP_VI (`0x070010E3`) on the WSA884x V/I
+  sense stream (`WSA_CODEC_DMA_TX_0`, MultiMedia5 capture = `hw:0,4`, S32_LE 2 ch 48 kHz,
+  V in the high 16 bits, I in the low 16), control link SP_VI -> SP (intent `0x08001204`).
+- Both amplifiers deliver real V/I data; the DSP's coil temperature estimate reacts as
+  expected (thermal-target tests below); `spkr-vi-feedback` follows PipeWire stream starts and
+  stops, and mutes the speakers if V/I data goes missing.
+- The kernel volume caps (WSA RX digital <= 81, PA <= 6) and the userspace high-pass/limiter
+  stay in both entries. The normal boot entry is unchanged (Romulus topology, no VI link).
 
-| topology (loaded via firmware_class.path + card rebind) | result |
+## Credit
+This is a port of **x1e-speakers** by Kirill Mitrofanov
+(<https://github.com/justririll/x1e-speakers>, commit 83c4f1f, GPL-2.0-only; topology m4
+BSD-3-Clause from linux-msm/audioreach-topology), written for the Asus Vivobook S15 with the
+same WSA884x amplifiers and SPv5 DSP modules. The design and its findings (VI channel map,
+VI after playback, block packing of the VI ports, 48 kHz VI, R0/T0 param, the card-profile bus
+reset) are theirs. Carried here:
+- kernel patches 0001-0007 verbatim as `patches/2661`-`2667` (`From:` kept);
+  0008/0009 (Windows gain, volume-limit bypass) and 0010 are not used;
+- `nixos/speaker-vi/`: the V/I feedback service, `spkr-temp`, and the DT overlay, adapted
+  (changes marked `[acer]`, see `nixos/speaker-vi/CREDITS`).
+
+Patch 2665 (their 0005) supersedes our earlier 2632 (blob size fix): it sends one
+`APM_CMD_SET_CFG` per param, largest packet 2248 bytes with the Acer calibration.
+
+## Acer-specific findings
+**Topology.** Built from the Acer's own ACDB (`acdb_cal_Tiguan.acdb`, SP instance `0x411A`, SP_VI
+`0x4121`) with an own blob generator modelled on theirs; the base graph is byte-identical to the
+Romulus topology the normal entry uses (the same T14s m4 at d6bb205), plus MultiMedia5 and the SP
+modules. The file carries vendor calibration and stays outside the repo (vendor firmware tree,
+`speaker-protection/X1E80100-ACER-Aspire-14-AI-SPVI-tplg.bin`). The Acer speakers are ~4 ohm
+(ACDB Re 3.84 / 3.99 ohm, thermal target 90 C), not the Vivobook's ~7.5 ohm.
+
+**Sense-gain mismatch (fixed).** Linux `wsa884x` programs VSENSE -24 dB / ISENSE 12 dB. The
+Acer ACDB's V/I constants (`vsen2v` 15.17, `isen2a` 7.12, V full scale 9.8 V in
+`0x08001535`) correspond to -21 dB / 6 dB. Measured: the 40 Hz pilot V/I ratio is 0.63 / 0.65
+counts, 0.35x what the ACDB constants expect for a ~4 ohm coil. Unchanged, SP_VI would see the
+coil resistance at 35 % and the coil at about -130 C, so thermal protection would never engage.
+The topology rescales `vsen2v` x1.4125, `isen2a` x0.501 and `v_full_scale_V` x1.4125 (21.43 /
+3.57 / 13.85 V: the Vivobook values, whose Linux gains are the same).
+
+**Per-unit R0/T0.** With the rescaled constants the cold coils measure 3.790 / 3.954 ohm,
+against the ACDB "safe" 4.307 ohm @ 36.5 C / 3.689 ohm @ 35.0 C: the DSP read the left coil
+~6 C (too cold, protects too late) and the right one ~53 C. The topology now sends R0 = 3.790 /
+3.954 ohm at T0 = 30 C (battery temperature; the coolest board sensors read 27-28 C, so the
+coils are seen slightly warmer than they are, the safe side).
+
+## Tests (all on the laptop, quiet)
+| test | result |
 |---|---|
-| stock (Romulus copy) | ok, no APM errors |
-| + SP, operating mode only | ok |
-| + SP with the calibration blob | ok; 18 more `q6apm_send_cmd_sync` calls than without (blob sent in batches) |
+| silent: graph with /dev/zero, DACs off, mutes | SP_VI + control link open, ADSP up, V/I words live (idle noise) |
+| tone ladder 1 kHz, digital 41/51/61, PA 0 | V and I +10.0 dB per step on both amps, V/I ratio constant |
+| thermal target 5 C, ACDB sense constants | no attenuation (coil seen far below 5 C) |
+| thermal target 5 C, rescaled constants, ACDB R0 | right -12 dB (max), left released (seen ~6 C) |
+| thermal target 20 C, rescaled + per-unit R0 | both -12.0 dB from the first second |
+| thermal target 40 C, rescaled + per-unit R0 | both 0 dB |
+| normal topology (90 C) | 0 dB, steady |
+| `spkr-vi-feedback` under PipeWire, 5 plays + idle restarts | V/I started with every stream, stopped at idle, no warnings |
+| boot of `spk-protect` | service waits for the card (~11 s), warm-up done |
 
-The calibration values come from the vendor's audio calibration data and stay outside this
-repo (`~/Downloads/acer/speaker-protection-linux/`, with the splice tool `build/mksp.py`).
-The system topology is unchanged; SP is not enabled by default.
+Every run: amplifiers Attached, ADSP running, no APM/SoundWire errors.
+Tools: `lab/tools/laptop/vi-silent-check.sh`, `lab/tools/laptop/vi-lowvol-check.sh`.
 
-## Kernel: patch 2632
-`ASoC: qcom: audioreach: fix module config blobs, send them to SP and SP_VI`
-- `audioreach_get_module_priv_data()` treated the blob size (bytes, header included) as a
-  word count: it allocated and copied 16 + 4*size bytes, reading past the widget's private
-  data. `audioreach_set_module_config()` sent 16 bytes past the blob.
-- GPR sends with `rpmsg_trysend()` (no larger glink intent is requested), so a 5.9 KB
-  in-band `APM_CMD_SET_CFG` failed with -EBUSY before reaching the DSP ("Failed to set
-  media format -16"). The blob is now sent in batches of whole params (<= 3 KiB).
-- SP and SP_VI get their blob before the operating mode. No shipped topology uses blobs,
-  so existing graphs are unchanged (stock run above).
-
-## What is still missing for real protection (needs sound to validate)
-SP alone has no feedback: the VI-sense path (SP_VI) is what tracks voice-coil temperature
-and excursion. Missing pieces:
-1. `wsa884x`: VISENSE (port 5) and CPS (port 6) are declared as sink ports; they need to be
-   source ports with a capture DAI and a TX SoundWire stream.
-2. DT: a `WSA_CODEC_DMA_TX_0` capture link (amps DAI 1, swr0, WSA macro VI DAI) and
-   `WSA_AIF_VI Mixer` routing; machine driver fixup for the 4-channel (V1 I1 V2 I2) BE.
-3. Kernel `audioreach_speaker_protection_vi()` rejects more than 2 channels (V/I pairs).
-4. Control links (IMCL) between SP_VI and SP: no topology token or kernel support today.
-5. A VI graph in the topology, started together with the speaker graph.
-6. The IV-sense ADC itself is never enabled: `wsa884x` programs the VSENSE/ISENSE gains at
-   init (`WSA884X_VSENSE1`/`ISENSE2`) but never writes the IV-sense enable block
-   (`WSA884X_EN` stays at its reset value 0x10). The enable sequence is not in the upstream
-   driver.
-The VI sense ADC measures the speaker's own voltage and current, so with the amplifier off
-a working and a broken VI path both read zero: none of this can be validated, or even
-distinguished from a broken implementation, without playing sound. The kernel gain caps and the userspace
-high-pass/limiter (`nixos/speaker-protect.nix`) remain the protection.
-
-## DSP-side feedback test with a stand-in VI source: crashes the ADSP (2026-12-05, gen 93)
-To test SP_VI and the SP_VI <-> SP control link without the amplifier VI path, a test
-topology put SP_VI (0x070010E3, with its static calibration) behind the VA mic codec DMA
-(device110) and added the control link (APM param 0x08001061, intent 0x08001204) to SP's
-config. Opening the mic capture and then the silent, muted speaker playback
-(`CAPTURE=1 sptest.sh DIR`) crashed the ADSP without the control link already:
-
-    qcom_q6v5_pas 6800000.remoteproc: fatal error received:
-      err_qdi.c:1205:EX:audio_process:0x2:GC_4018:...   (GC_4018 = the mic container)
-
-and the run with the control link took the system down (reboot into the default
-generation). SP_VI does not tolerate a non-VI input (2-channel mics instead of the
-4-channel V1 I1 V2 I2 stream at 48 kHz it is calibrated for), so the feedback half cannot be
-exercised without the real WSA884x VI stream, which in turn needs the amplifiers playing.
-Do not load these test topologies again; they are kept only as evidence
-(`~/Downloads/acer/speaker-protection-linux/build/SPVI-*-tplg.bin`).
-
-## Lead for the next (audible) session
-Upstream VI-sense design (2025, "ASoC: codecs: wsa88xx: Correct VI sense channel mask",
-Krzysztof Kozlowski): the amplifier's VISENSE port stays in the playback SoundWire stream
-(`SpkrLeft/Right VISENSE Switch`), with `wsa884x_pconfig[VISENSE].ch_mask` = 0x1; the VI data
-is picked up on the master's capture ports and leaves through the WSA macro's
-`WSA_AIF_VI` capture DAI (`WSA_AIF_VI Mixer WSA_SPKR_VI_1/2`) -> `WSA_CODEC_DMA_TX_0`.
-So point 1 above may only need the VISENSE switch plus a WSA_CODEC_DMA_TX_0 capture link,
-not a new source port in wsa884x. Start there, at low volume, and check that the captured
-4-channel stream is non-zero before putting SP_VI behind it (it crashes the ADSP otherwise).
+## Not done / open
+- `spk-protect` is a separate boot entry, not the default.
+- Loud or long tests (music at the caps, heating to the real target) were not run. With the
+  kernel caps the real output stays well below the level the SP model assumes (the ACDB RX
+  amp gain is 9.66 V at 0 dBFS, Windows' gain staging), so SP attenuates early rather than late.
+- `spkr-temp` needs `aspire.speakerVi.spkrTemp` constants (host config) for degrees; raw mode
+  otherwise.
+- Superseded: the gen 93 stand-in test (SP_VI behind the VA mic DMA) crashed the ADSP; the
+  real V/I stream does not.

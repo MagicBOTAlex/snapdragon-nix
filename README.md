@@ -62,10 +62,11 @@ Not working yet:
   1–2 fps while it is plugged in. The suspected cause is the PHY lane order; the
   `hdmi-lanes-normal` boot entry has the alternative and still needs a monitor test
   (`lab/notes/hdmi-no-signal.md`).
-- **Speaker protection with VI feedback:** the DSP protection module can be loaded with
-  its calibration (patch 2632), but the amplifiers' voltage/current feedback path is not
-  wired up, so it is not enabled. The kernel gain caps and the high-pass/limiter sink
-  protect the speakers (`lab/notes/dsp-speaker-protection.md`).
+- **DSP speaker protection with V/I feedback** works in the separate `spk-protect` boot
+  entry (port of [x1e-speakers](https://github.com/justririll/x1e-speakers) by Kirill
+  Mitrofanov); it needs a topology built from the vendor calibration, so it is not the
+  default. The normal entry relies on the kernel gain caps and the high-pass/limiter sink
+  (`lab/notes/dsp-speaker-protection.md`).
 
 ## Layout
 

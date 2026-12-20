@@ -1,0 +1,24 @@
+speaker-vi/ and ../speaker-vi.nix: credits and licenses
+
+Upstream: x1e-speakers, https://github.com/justririll/x1e-speakers, commit 83c4f1f
+(83c4f1f3412665f697b63d00ceec1bd586d2b061, 2026-10-23), by Kirill Mitrofanov
+<kmitrqq@gmail.com>. Commits and patches carry "Co-Authored-By: Claude Opus 5.5"; the
+upstream README says the work was written together with an AI assistant. Upstream code and
+patches: GPL-2.0-only (LICENSE, README "Data and license"). Topology m4: BSD-3-Clause, from
+linux-msm/audioreach-topology (Linaro). Upstream acdb/sp_params.json and the prebuilt
+topology hold Asus/Qualcomm calibration data and are not covered by the license; nothing of
+them is used here.
+
+File                                        origin                                  license
+spkr-vi-feedback.sh                         upstream userspace/spkr-vi-feedback.sh,  GPL-2.0-only
+                                            changes marked [acer]
+spkr-temp.py                                upstream userspace/spkr-temp.py,         GPL-2.0-only
+                                            changes marked [acer]
+x1p42100-acer-aspire-14-ai-wsa-vi.dtso      upstream dts/x1e80100-asus-vivobook-     GPL-2.0-only
+                                            s15-wsa-vi.dtso, Acer compatible
+../speaker-vi.nix                           follows upstream nixos/x1e-speakers.nix  GPL-2.0-only
+tplg-pcms.py                                ours                                     MIT
+
+Kernel patches used with this (kernel/0001-0007, 0010 of upstream): From: Kirill Mitrofanov
+<kmitrqq@gmail.com>, Co-Authored-By: Claude Opus 5.5; no Signed-off-by lines. Keep the From:
+headers when carrying them in patches/.

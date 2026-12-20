@@ -26,9 +26,16 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - DMIC capture (deck array and the lid pair).
 - A high-pass/limiter sink protects the speakers, and an echo-cancel + noise
   suppression virtual source is offered for calls.
-- Patch 2632 makes topology module-config blobs work (size fix, sent in batches), so the
-  DSP speaker-protection module accepts its static calibration. It is not enabled: the
-  VI-sense feedback path is still missing (`lab/notes/dsp-speaker-protection.md`).
+- DSP speaker protection with V/I feedback (boot entry `spk-protect`,
+  `nixos/speaker-vi.nix`), ported from
+  [x1e-speakers](https://github.com/justririll/x1e-speakers) by Kirill Mitrofanov
+  (patches 2661-2667, the V/I service and DT overlay; credits in
+  `nixos/speaker-vi/CREDITS`). SP and SP_VI run with the Acer calibration, the WSA884x
+  amplifiers feed back voltage/current, and the DSP's coil temperature estimate reacts
+  (verified with test thermal targets). The Acer calibration needs two fixes for Linux: the
+  V/I sense constants rescaled to the wsa884x sense gains, and a per-unit cold R0
+  (`lab/notes/dsp-speaker-protection.md`). The topology carries vendor calibration, so it
+  comes from the optional vendor firmware tree; without it the entry is not built.
 
 ## Camera
 

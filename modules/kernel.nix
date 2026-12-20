@@ -50,10 +50,46 @@ let
         name = "drm-msm-dpu-lm-split-clk";
         patch = ../patches/2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer.patch;
       }
+      # DSP speaker protection (SP + SP_VI with V/I feedback), patches by
+      # Kirill Mitrofanov <kmitrqq@gmail.com> from justririll/x1e-speakers
+      # (commit 83c4f1f, GPL-2.0-only; no Signed-off-by in the originals),
+      # kept verbatim. 0005 supersedes our former 2632. 0008/0009 (DRE PA gain,
+      # volume-limit bypass) are left out on purpose, so the gain caps stay;
+      # 0010 is not needed while V/I runs at 48 kHz.
       {
-        # Module config blobs: fix the size handling; send calibration to SP/SP_VI.
-        name = "asoc-qcom-audioreach-module-cfg";
-        patch = ../patches/2632-ASoC-qcom-audioreach-fix-module-config-blobs-send-them-to-SP.patch;
+        # wsa884x VISENSE port: both channels (V and I).
+        name = "asoc-wsa884x-visense-2ch";
+        patch = ../patches/2661-ASoC-codecs-wsa884x-enable-both-V-and-I-channels-of-.patch;
+      }
+      {
+        # wsa884x "SPKR VI" capture DAI with its own TX SoundWire stream.
+        name = "asoc-wsa884x-vi-capture-dai";
+        patch = ../patches/2662-ASoC-codecs-wsa884x-add-V-I-sense-feedback-capture-D.patch;
+      }
+      {
+        # q6apm-dai: S32_LE capture (V and I packed in one 32-bit word).
+        name = "asoc-q6apm-dai-s32-capture";
+        patch = ../patches/2663-ASoC-qcom-q6apm-dai-allow-S32_LE-capture.patch;
+      }
+      {
+        # Topology module config blobs sent to every module (after the driver's params).
+        name = "asoc-audioreach-module-cfg-any";
+        patch = ../patches/2664-ASoC-qcom-audioreach-send-topology-module-config-to-.patch;
+      }
+      {
+        # Blob size fix (supersedes our 2632) and one SET_CFG per param.
+        name = "asoc-audioreach-module-cfg-fix";
+        patch = ../patches/2665-ASoC-qcom-topology-fix-module-config-blob-handling.patch;
+      }
+      {
+        # Control links (SP_VI -> SP, intent 0x08001204) from topology tokens 277..280.
+        name = "asoc-audioreach-ctrl-links";
+        patch = ../patches/2666-ASoC-qcom-audioreach-add-module-control-links.patch;
+      }
+      {
+        # SP_VI channel map [2,1,4,3] (Isense low half, Vsense high half).
+        name = "asoc-audioreach-sp-vi-chmap";
+        patch = ../patches/2667-ASoC-qcom-audioreach-fix-speaker-protection-VI-chann.patch;
       }
       {
         # EXPERIMENT: <DP connector>/force_hpd in debugfs, to train the HDMI bridge with no monitor.

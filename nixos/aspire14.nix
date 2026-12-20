@@ -222,9 +222,11 @@ in
     ./hibernate.nix # opt-in hibernation (S4): snapdragon.hibernate.enable, docs/hibernate.md
     ./iris.nix      # ffmpeg with the V4L2 encoder-input copy fix (720p/1080p h264/hevc_v4l2m2m)
     ./hdmi-lanes.nix # EXPERIMENT: hdmi-lanes-normal boot entry (HDMI PHY lane order)
+    ./speaker-vi.nix # EXPERIMENT: spk-protect boot entry (DSP speaker protection, V/I feedback)
   ];
 
   aspire.hdmiLaneTest.enable = lib.mkDefault true;
+  aspire.speakerVi.enable = lib.mkDefault true;
 
   # EL2 boot entry: DTB/driver packages come from this flake; the DSP
   # firmware for qebspil is the same optional vendor firmware as above.
@@ -325,6 +327,12 @@ in
     # makes /dev/dma_heap/system root:fastrpc 0660; add the video group as an
     # ACL instead of a second GROUP= (which would silently override one of them).
     SUBSYSTEM=="dma_heap", KERNEL=="system", RUN+="${pkgs.acl}/bin/setfacl -m g:video:rw $env{DEVNAME}"
+    # USB controllers default to runtime PM "on", which keeps each controller's
+    # GDSC and master/AXI clocks up with nothing plugged in. With "auto" an idle
+    # controller powers off after 5 s; its PHYs stay initialised (dwc3 host
+    # mode), so a plug-in still wakes it.
+    SUBSYSTEM=="platform", DRIVER=="dwc3-qcom", ATTR{power/control}="auto"
+    SUBSYSTEM=="platform", DRIVER=="xhci-hcd", ATTR{power/control}="auto"
   '';
   boot.kernelModules = [ "cdc_acm" "system_heap" ];  # system_heap: webcam SoftISP, below
 

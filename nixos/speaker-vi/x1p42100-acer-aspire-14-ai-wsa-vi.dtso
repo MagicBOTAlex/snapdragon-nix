@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Acer Aspire 14 AI (A14-11M): WSA884x V/I sense feedback capture link for DSP speaker
+ * protection.
+ *
+ * Adapted from dts/x1e80100-asus-vivobook-s15-wsa-vi.dtso of justririll/x1e-speakers
+ * (https://github.com/justririll/x1e-speakers, commit 83c4f1f, Kirill Mitrofanov
+ * <kmitrqq@gmail.com>, GPL-2.0-only). Changes: Acer root compatible (NixOS skips an
+ * overlay whose root compatible does not intersect the DTB's), comments.
+ *
+ * Checked on the running Acer DT (2026-12-05): same labels (left_spkr, right_spkr, swr0,
+ * q6apmbedai, lpass_wsamacro, q6apm in __symbols__), VISENSE mapped to swr0 master ports
+ * 10 (left) / 11 (right) (qcom,port-mapping), 9 dout + 4 din ports, so the first din DAI
+ * of swr0 is index 9; ports-block-pack-mode is 01 for ports 10/11 today.
+ *
+ * Needs the wsa884x "SPKR VI" capture DAI (DAI index 1; x1e-speakers kernel/0002).
+ */
+/dts-v1/;
+/plugin/;
+
+/ { compatible = "acer,aspire-a14-11m"; };
+
+&left_spkr { #sound-dai-cells = <1>; };
+&right_spkr { #sound-dai-cells = <1>; };
+
+/* VISENSE has no BlockCtrl3: per-port block packing on master ports 10/11 */
+&swr0 {
+	qcom,ports-block-pack-mode = /bits/ 8 <0x00 0x01 0x01 0x00 0x01 0x01 0x00
+					       0x00 0x00 0x00 0x00 0x00 0x00>;
+};
+
+&{/sound/wsa-dai-link/codec} {
+	sound-dai = <&left_spkr 0>, <&right_spkr 0>, <&swr0 0>, <&lpass_wsamacro 0>;
+};
+
+&{/sound} {
+	wsa-vi-dai-link {
+		link-name = "WSA VI Capture";
+		cpu { sound-dai = <&q6apmbedai 106>; };	/* WSA_CODEC_DMA_TX_0 */
+		/* wsa884x VI DAIs, first SoundWire din DAI, wsa_macro AIF_VI */
+		codec { sound-dai = <&left_spkr 1>, <&right_spkr 1>, <&swr0 9>, <&lpass_wsamacro 2>; };
+		platform { sound-dai = <&q6apm>; };
+	};
+};
