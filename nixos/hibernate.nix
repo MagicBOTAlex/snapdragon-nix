@@ -105,6 +105,21 @@ in
       script = ''
         log() { echo "$*"; echo "hibernate-pre: $*" > /dev/kmsg; }
 
+        # Hardware watchdog: the driver stops it at freeze and starts it
+        # again at thaw, right after the snapshot. Writing the image (and,
+        # for test_resume, reading it back) then runs with userspace frozen,
+        # so systemd cannot ping it. The APSS watchdog used at EL2 (qcom_wdt)
+        # has a 32 s maximum, and a large image takes longer: it reset the
+        # machine in the middle of a test_resume (2026-12-07). Stop systemd's
+        # runtime watchdog for the hibernation; hibernate-post re-arms it.
+        busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+          org.freedesktop.systemd1.Manager RuntimeWatchdogUSec | cut -d' ' -f2 > /run/hib-watchdog
+        if [ "$(cat /run/hib-watchdog)" != 0 ]; then
+          busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+            org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 0 \
+            && log "runtime watchdog off (was $(cat /run/hib-watchdog) us)"
+        fi
+
         # GPU: with the compositor active, adreno's freeze times out waiting
         # for in-flight GPU work and the kernel aborts the hibernation
         # ("Timeout waiting for GPU to suspend", -EBUSY). Switching to another
@@ -198,6 +213,13 @@ in
       script = ''
         log() { echo "$*"; echo "hibernate-post: $*" > /dev/kmsg; }
 
+        w=$(cat /run/hib-watchdog 2>/dev/null || echo 0)
+        if [ "$w" != 0 ]; then
+          busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+            org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t "$w" \
+            && log "runtime watchdog back on ($w us)"
+        fi
+
         if [ -s /run/hib-temp-alarm ]; then
           while read -r n; do
             echo "$n" > /sys/bus/platform/drivers/spmi-temp-alarm/bind || log "bind temp-alarm $n failed"
@@ -218,7 +240,8 @@ in
               st=$(cat $r/state)
               [ "$st" = offline ] && [ "$i" = 20 ] && { echo start > $r/state || true; }
             done
-            [ "$st" = running ] && break
+            # EL2 attach-only DSPs (nixos/el2.nix) come back "attached".
+            [ "$st" = running ] || [ "$st" = attached ] && break
             sleep 0.5
           done
           log "$name: $st"
