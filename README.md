@@ -153,6 +153,23 @@ lab/                bring-up workshop: test notes, measurement tools,
                     ESP32 sketches for the test bench (lab/README.md)
 ```
 
+### Inputs
+
+- `nixpkgs`: nixos-unstable, the package set for everything.
+- `linux-src`: the kernel source,
+  [linux_ms_dev_kit](https://github.com/jglathe/linux_ms_dev_kit) by Jens Glathe (jglathe),
+  pinned to a release tag. The kernel and the device tree are both built from it.
+- `x1p42100-nixos`: [Tokor0's X1P42100 flake](https://github.com/Tokor0/x1p42100-nixos).
+  Its kernel derivation and config are the base of `modules/kernel.nix`, and its `x1p`
+  NixOS module is imported by `modules/nixos.nix`. It follows the `nixpkgs` and
+  `linux-src` above, so the pins in this flake decide what it builds. The
+  `tokoro.cachix.org` substituter in `flake.nix` is Tokor0's binary cache.
+
+To bump the kernel, point `linux-src` at the new tag in `flake.nix`, run
+`nix flake update linux-src`, and set `kernelVersion` in `modules/kernel.nix` to the new
+version. Evaluation fails if `kernelVersion` does not match the source's `Makefile`.
+Patches that no longer apply show up in the kernel build.
+
 ## Usage
 
 ```nix
