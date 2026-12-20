@@ -327,12 +327,13 @@ in
     # makes /dev/dma_heap/system root:fastrpc 0660; add the video group as an
     # ACL instead of a second GROUP= (which would silently override one of them).
     SUBSYSTEM=="dma_heap", KERNEL=="system", RUN+="${pkgs.acl}/bin/setfacl -m g:video:rw $env{DEVNAME}"
-    # USB controllers default to runtime PM "on", which keeps each controller's
-    # GDSC and master/AXI clocks up with nothing plugged in. With "auto" an idle
-    # controller powers off after 5 s; its PHYs stay initialised (dwc3 host
-    # mode), so a plug-in still wakes it.
-    SUBSYSTEM=="platform", DRIVER=="dwc3-qcom", ATTR{power/control}="auto"
-    SUBSYSTEM=="platform", DRIVER=="xhci-hcd", ATTR{power/control}="auto"
+    # USB runtime PM "auto" only for the internal card reader's controller
+    # (a200000, nothing is ever plugged in or out there): idle, its GDSC and
+    # master/AXI clocks go off after 5 s and a card access wakes it. The
+    # external USB-A/USB-C controllers stay "on": suspended, they missed a
+    # plug-in (a USB Ethernet adapter on a400000 was never enumerated).
+    SUBSYSTEM=="platform", KERNEL=="a200000.usb", ATTR{power/control}="auto"
+    SUBSYSTEM=="platform", DEVPATH=="*/a200000.usb/xhci-hcd.*", ATTR{power/control}="auto"
   '';
   boot.kernelModules = [ "cdc_acm" "system_heap" ];  # system_heap: webcam SoftISP, below
 
