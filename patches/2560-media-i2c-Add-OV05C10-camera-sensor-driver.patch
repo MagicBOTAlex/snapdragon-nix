@@ -28,6 +28,8 @@ Signed-off-by: Pratap Nirujogi <pratap.nirujogi@amd.com>
    desynced after the stream-on table writes the page register,
    update_pbits skipped the write when already on the right page,
    state_lock shared with the control handler
+ - HFLIP/VFLIP controls (page 1 reg 0x32), Bayer code follows them;
+   default no flip, which is upright on this laptop
  - optional power-domains in the binding (MCLK behind a camera GDSC);
    the I2C core attaches a single domain, runtime PM then gates it
  MCLK stays at 24 MHz: the PLL values in the register table assume it.]
@@ -191,7 +193,7 @@ new file mode 100644
 index 0000000..0989a6e
 --- /dev/null
 +++ b/drivers/media/i2c/ov05c10.c
-@@ -0,0 +1,1215 @@
+@@ -0,0 +1,1265 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +// Copyright (C) 2025 Advanced Micro Devices, Inc.
 +//
@@ -285,6 +287,11 @@ index 0000000..0989a6e
 +
 +/* H TIMING internal */
 +#define OV05C10_REG_HTS			OV05C10_PAGE_REG16(0x01, 0x37)
++
++/* Readout direction: bit 0 mirrors horizontally, bit 1 flips vertically */
++#define OV05C10_REG_FLIP		OV05C10_PAGE_REG8(0x01, 0x32)
++#define OV05C10_FLIP_H			BIT(0)
++#define OV05C10_FLIP_V			BIT(1)
 +#define OV05C10_HTS_30FPS		0x0280
 +
 +/*
@@ -530,6 +537,8 @@ index 0000000..0989a6e
 +	struct v4l2_ctrl *vblank;
 +	struct v4l2_ctrl *hblank;
 +	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *hflip;
++	struct v4l2_ctrl *vflip;
 +
 +	struct regmap *regmap;
 +
@@ -757,6 +766,14 @@ index 0000000..0989a6e
 +	case V4L2_CID_TEST_PATTERN:
 +		ret = ov05c10_enable_test_pattern(ov05c10, ctrl->val);
 +		break;
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		ov05c10_cci_update_pbits(ov05c10, OV05C10_REG_FLIP,
++					 OV05C10_FLIP_H | OV05C10_FLIP_V,
++					 (ov05c10->hflip->val ? OV05C10_FLIP_H : 0) |
++					 (ov05c10->vflip->val ? OV05C10_FLIP_V : 0),
++					 &ret);
++		break;
 +	default:
 +		ret = -ENOTTY;
 +		dev_err(ov05c10->dev,
@@ -778,15 +795,32 @@ index 0000000..0989a6e
 +	.s_ctrl = ov05c10_set_ctrl,
 +};
 +
++/*
++ * The flips move the readout start, so the Bayer order follows them
++ * (measured: no flip BGGR, H GBRG, V GRBG, H+V RGGB).
++ */
++static u32 ov05c10_mbus_code(struct ov05c10 *ov05c10)
++{
++	static const u32 codes[2][2] = {
++		/* [vflip][hflip] */
++		{ MEDIA_BUS_FMT_SBGGR10_1X10, MEDIA_BUS_FMT_SGBRG10_1X10 },
++		{ MEDIA_BUS_FMT_SGRBG10_1X10, MEDIA_BUS_FMT_SRGGB10_1X10 },
++	};
++	bool h = ov05c10->hflip && ov05c10->hflip->val;
++	bool v = ov05c10->vflip && ov05c10->vflip->val;
++
++	return codes[v][h];
++}
++
 +static int ov05c10_enum_mbus_code(struct v4l2_subdev *sd,
 +				  struct v4l2_subdev_state *sd_state,
 +				  struct v4l2_subdev_mbus_code_enum *code)
 +{
-+	/* Only one bayer order(GRBG) is supported */
++	/* One Bayer order at a time, set by the flip controls */
 +	if (code->index > 0)
 +		return -EINVAL;
 +
-+	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
++	code->code = ov05c10_mbus_code(to_ov05c10(sd));
 +
 +	return 0;
 +}
@@ -798,7 +832,7 @@ index 0000000..0989a6e
 +	if (fse->index >= ARRAY_SIZE(ov05c10_supported_modes))
 +		return -EINVAL;
 +
-+	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
++	if (fse->code != ov05c10_mbus_code(to_ov05c10(sd)))
 +		return -EINVAL;
 +
 +	fse->min_width = ov05c10_supported_modes[fse->index].width;
@@ -829,8 +863,7 @@ index 0000000..0989a6e
 +
 +	fmt->format.width = mode->width;
 +	fmt->format.height = mode->height;
-+	/* Only one raw bayer(GRBG) order is supported */
-+	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
++	fmt->format.code = ov05c10_mbus_code(ov05c10);
 +	fmt->format.field = V4L2_FIELD_NONE;
 +	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 +
@@ -976,6 +1009,10 @@ index 0000000..0989a6e
 +		goto err_rpm_put;
 +	}
 +
++	/* The Bayer order follows the flips: no changes while streaming */
++	__v4l2_ctrl_grab(ov05c10->hflip, true);
++	__v4l2_ctrl_grab(ov05c10->vflip, true);
++
 +	return 0;
 +
 +err_rpm_put:
@@ -995,6 +1032,9 @@ index 0000000..0989a6e
 +	if (ret)
 +		dev_err(ov05c10->dev, "fail to stop the streaming\n");
 +
++	__v4l2_ctrl_grab(ov05c10->hflip, false);
++	__v4l2_ctrl_grab(ov05c10->vflip, false);
++
 +	pm_runtime_mark_last_busy(ov05c10->dev);
 +	pm_runtime_put_autosuspend(ov05c10->dev);
 +
@@ -1005,19 +1045,16 @@ index 0000000..0989a6e
 +			      struct v4l2_subdev_state *sd_state)
 +{
 +	struct v4l2_mbus_framefmt *frame_fmt;
-+	static const struct v4l2_subdev_format fmt = {
-+		.which = V4L2_SUBDEV_FORMAT_TRY,
-+		.format = {
-+			.width = MODE_WIDTH,
-+			.height = MODE_HEIGHT,
-+			.code = MEDIA_BUS_FMT_SRGGB10_1X10,
-+			.field = V4L2_FIELD_NONE,
-+			.colorspace = V4L2_COLORSPACE_RAW,
-+		}
++	const struct v4l2_mbus_framefmt fmt = {
++		.width = MODE_WIDTH,
++		.height = MODE_HEIGHT,
++		.code = ov05c10_mbus_code(to_ov05c10(sd)),
++		.field = V4L2_FIELD_NONE,
++		.colorspace = V4L2_COLORSPACE_RAW,
 +	};
 +
 +	frame_fmt = v4l2_subdev_state_get_format(sd_state, 0);
-+	*frame_fmt = fmt.format;
++	*frame_fmt = fmt;
 +	return 0;
 +}
 +
@@ -1072,7 +1109,7 @@ index 0000000..0989a6e
 +	if (ret)
 +		return ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
 +	if (ret)
 +		return ret;
 +
@@ -1131,6 +1168,21 @@ index 0000000..0989a6e
 +				     V4L2_CID_TEST_PATTERN,
 +				     ARRAY_SIZE(ov05c10_test_pattern_menu) - 1,
 +				     0, 0, ov05c10_test_pattern_menu);
++
++	/*
++	 * Default: no flip. On the Acer Aspire 14 AI that is the upright
++	 * picture (the module sits the other way round than on the AMD
++	 * laptops the 0x03 init value was written for).
++	 */
++	ov05c10->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &ov05c10_ctrl_ops,
++					   V4L2_CID_HFLIP, 0, 1, 1, 0);
++	ov05c10->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &ov05c10_ctrl_ops,
++					   V4L2_CID_VFLIP, 0, 1, 1, 0);
++	if (ov05c10->hflip)
++		ov05c10->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++	if (ov05c10->vflip)
++		ov05c10->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++	v4l2_ctrl_cluster(2, &ov05c10->hflip);
 +
 +	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &ov05c10_ctrl_ops,
 +					      &props);

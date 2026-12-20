@@ -13,7 +13,7 @@ rotation).
 
 Signed-off-by: Ramshouriesh R <rshouriesh@xxxxxxxxx>
 
-[BOTSnap: v5 of Ramshouriesh R's series, carried unchanged except for three
+[BOTSnap: v5 of Ramshouriesh R's series, carried unchanged except for these
 local additions:
  - probe logs the 16-bit chip ID at register 0x0000 (0x1091/0x1092, the
    identification value), so a sensor that does not answer is
@@ -23,6 +23,8 @@ local additions:
  - an optional IR illuminator: an LED class device referenced by a "leds"
    phandle is lit at its maximum brightness while the sensor streams
    (module parameter ir_led, default on)
+ - HFLIP/VFLIP controls (0x0101 bits 0/1), default no flip, which is
+   upright on this laptop
 Carried for testing on the Acer Aspire 14 AI (x1p42100) IR camera.]
 ---
  .../bindings/media/i2c/himax,hm1092.yaml      | 110 +++
@@ -194,7 +196,7 @@ new file mode 100644
 index 0000000..37d2809
 --- /dev/null
 +++ b/drivers/media/i2c/hm1092.c
-@@ -0,0 +1,897 @@
+@@ -0,0 +1,921 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Himax HM1092 monochrome near-infrared image sensor driver.
@@ -245,6 +247,9 @@ index 0000000..37d2809
 +#define HM1092_REG_GROUP_HOLD		CCI_REG8(0x0104)
 +
 +#define HM1092_REG_STREAM		CCI_REG8(0x0100)
++#define HM1092_REG_ORIENTATION		CCI_REG8(0x0101)
++#define HM1092_ORIENT_HFLIP		BIT(0)
++#define HM1092_ORIENT_VFLIP		BIT(1)
 +#define HM1092_STREAM_STANDBY		0x00
 +#define HM1092_STREAM_ON		0x01
 +
@@ -503,6 +508,8 @@ index 0000000..37d2809
 +	struct v4l2_ctrl *hblank;
 +	struct v4l2_ctrl *vblank;
 +	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *hflip;
++	struct v4l2_ctrl *vflip;
 +	u8 mipi_lanes;
 +
 +	/* Optional IR illuminator referenced by the "leds" phandle. */
@@ -569,6 +576,14 @@ index 0000000..37d2809
 +		ret = cci_write(hm1092->regmap, HM1092_REG_TEST_PATTERN,
 +				ctrl->val, NULL);
 +		break;
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		ret = cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 1, NULL);
++		cci_write(hm1092->regmap, HM1092_REG_ORIENTATION,
++			  (hm1092->hflip->val ? HM1092_ORIENT_HFLIP : 0) |
++			  (hm1092->vflip->val ? HM1092_ORIENT_VFLIP : 0), &ret);
++		cci_write(hm1092->regmap, HM1092_REG_GROUP_HOLD, 0, &ret);
++		break;
 +	default:
 +		ret = -EINVAL;
 +		break;
@@ -595,7 +610,7 @@ index 0000000..37d2809
 +	if (ret)
 +		return ret;
 +
-+	v4l2_ctrl_handler_init(ctrl_hdlr, 8);
++	v4l2_ctrl_handler_init(ctrl_hdlr, 10);
 +
 +	hm1092->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr,
 +						   &hm1092_ctrl_ops,
@@ -638,6 +653,17 @@ index 0000000..37d2809
 +				     V4L2_CID_TEST_PATTERN,
 +				     ARRAY_SIZE(hm1092_test_pattern_menu) - 1,
 +				     0, 0, hm1092_test_pattern_menu);
++
++	/*
++	 * 0x0101 bits. The init table writes 0x03 (both set); with no flip
++	 * the Acer Aspire 14 AI module reads out upright, so that is the
++	 * default. Applied before stream-on (__v4l2_ctrl_handler_setup).
++	 */
++	hm1092->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &hm1092_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 0);
++	hm1092->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &hm1092_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 0);
++	v4l2_ctrl_cluster(2, &hm1092->hflip);
 +
 +	v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &hm1092_ctrl_ops, &props);
 +

@@ -1,8 +1,11 @@
 
-/* Front camera module is mounted upside down: gen 9 capture only looked right rotated 180°.
- * libcamera reads `rotation` and compensates. notes/test-gen9.md */
+/* Front camera orientation. The OV05C10 init table reads the array out mirrored and
+ * flipped (page 1 0x32 = 0x03), which on this module gives a picture rotated 180°. The
+ * driver's HFLIP/VFLIP controls default to no flip, and that readout is upright here, so
+ * the delivered image needs no rotation. libcamera sets the flips itself from this value.
+ */
 &cci1_i2c1 {
 	camera@10 {
-		rotation = <180>;
+		rotation = <0>;
 	};
 };
