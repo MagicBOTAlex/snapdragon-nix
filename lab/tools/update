@@ -9,9 +9,13 @@
 #                         other REF as ?ref=REF, a tag as refs/tags/NAME), then
 #                         dry-run every kernel patch against the new source in
 #                         series order (Tokor0's first, then
-#                         patches/series.nix, then 2572 as pkgs/qcom-battmgr applies it):
+#                         patches/series.nix, then the where = "module:<pkg>" entries
+#                         that replacement modules apply on top):
 #                         applies / in source (reverse-applies) / FAILS, and the groups
-#                         that would have to be disabled. Then the DTB patches on a clean
+#                         that would have to be disabled. A failing module entry needs
+#                         no disabling: its package installs nothing and the stock
+#                         in-tree module is used (its build writes <pkg>.FAILED, which
+#                         "update check" reports). Then the DTB patches on a clean
 #                         tree and a build of the dtb (which also applies the overlays).
 #                         --no-lock tests the source the lock already has.
 #   update nixpkgs [--no-lock]
@@ -19,7 +23,9 @@
 #                         the version-guard warnings of the patched programs
 #   update check [NAME...]
 #                         build the flake checks (cross on x86_64, native on the device)
-#                         and print a summary; NAMEs limit it to those checks
+#                         and print a summary; NAMEs limit it to those checks. A
+#                         replacement module whose patches no longer apply still
+#                         builds (it installs nothing); it is listed as "fallback".
 #   update test           print the laptop test plan for a new generation (lab/tools/bench)
 #
 # Environment: TMPDIR (scratch goes to $TMPDIR/snapdragon-update, default /tmp),
@@ -112,8 +118,9 @@ kernel() {
                      in if m == [ ] then \"tokor0\" else (builtins.head m).group;
     in map (p: { name = p.name; file = toString p.patch; group = groupOf p.name; })
          f.packages.x86_64-linux.kernel.kernelPatches
-       ++ [ { name = \"2572 (pkgs/qcom-battmgr)\"; group = \"battery\";
-              file = toString (f.outPath + \"/patches/2572-power-supply-qcom_battmgr-Handle-padded-Pascal-strings.patch\"); } ]
+       ++ map (e: { name = \"\${e.name} (\${e.where})\"; inherit (e) group;
+                    file = toString (f.outPath + \"/patches/\" + baseNameOf e.file); })
+            (builtins.filter (e: e.where != \"kernel\") series.kernel)
   " > "$list"
 
   local work="$SCRATCH/kernel-${after:0:12}"
@@ -121,14 +128,14 @@ kernel() {
   log "copying the source to $work/linux"
   cp -r --no-preserve=mode "$src" "$work/linux"
 
-  local n=0 failed=() insrc=() fuzz=()
+  local n=0 failed=() insrc=() fuzz=() modfail=()
   printf '\n%-4s %-12s %-15s %s\n' "#" "group" "result" "patch"
   while IFS=$'\t' read -r name file group; do
     n=$((n + 1))
     r=$(dry "$work/linux" "$file")
     printf '%-4s %-12s %-15s %s\n' "$n" "$group" "$r" "$name"
     case "$r" in
-      FAILS) failed+=("$group") ;;
+      FAILS) case "$name" in *"(module:"*) modfail+=("$name") ;; *) failed+=("$group") ;; esac ;;
       "in source") insrc+=("$name") ;;
       "applies (fuzz)") fuzz+=("$name") ;;
     esac
@@ -144,6 +151,7 @@ kernel() {
       echo "   tokor0 is Tokor0's own patch (x1p42100-nixos); it is always applied, so wait for his update." ;; esac
     echo "   snapdragon.kernel.disabledPatchGroups = [ $(for g in $groups; do [ "$g" = tokor0 ] || printf '"%s" ' "$g"; done)];"
   fi
+  [ ${#modfail[@]} = 0 ] || log "module patches that FAIL (the stock in-tree module is used until rebased): ${modfail[*]}"
   [ ${#insrc[@]} = 0 ] || log "already in the source (drop from patches/series.nix, see dropWhen): ${insrc[*]}"
   [ ${#fuzz[@]} = 0 ] || log "apply only with fuzz (check the result): ${fuzz[*]}"
 
@@ -214,11 +222,20 @@ check() {
   local rc=0
   "${NIX[@]}" build --impure --keep-going --no-link -L "${args[@]}" > "$logf" 2>&1 || rc=$?
   local bad=0
+  local fallback=()
   for n in "${names[@]}"; do
     p=$(jq_ -r --arg n "$n" '.[$n] // empty' <<<"$outs")
-    if [ -n "$p" ] && [ -e "$p" ]; then printf '     %-6s %-20s %s\n' ok "$n" "$p"
-    else printf '     %-6s %s\n' FAILED "$n"; bad=$((bad + 1)); fi
+    if [ -n "$p" ] && [ -e "$p" ]; then
+      # kernel/replacement-module.nix: patches that stopped applying leave the
+      # stock in-tree module in use and say why in <pkg>.FAILED.
+      local f; f=$(ls "$p"/share/replacement-modules/*.FAILED 2>/dev/null || true)
+      if [ -n "$f" ]; then
+        printf '     %-8s %-20s %s\n' fallback "$n" "stock in-tree module used: $(cat $f | tr '\n' ' ')"
+        fallback+=("$n")
+      else printf '     %-8s %-20s %s\n' ok "$n" "$p"; fi
+    else printf '     %-8s %s\n' FAILED "$n"; bad=$((bad + 1)); fi
   done
+  [ ${#fallback[@]} = 0 ] || log "replacement modules not installed (rebase their patches): ${fallback[*]}"
   log "$(( ${#names[@]} - bad ))/${#names[@]} built in $(( $(date +%s) - t0 )) s (nix build exit $rc)"
   [ $bad = 0 ] || { echo "     failures: grep -n 'error' $logf"; exit 1; }
 }
