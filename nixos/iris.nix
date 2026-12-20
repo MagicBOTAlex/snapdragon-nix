@@ -6,15 +6,12 @@
 # source frame, so 720p/1080p encodes crashed with SIGSEGV. The patch copies
 # only the frame's rows (lab/notes/test-iris-encode.md).
 #
-# Only the ffmpeg CLI is replaced (hiPrio). Overlaying pkgs.ffmpeg would
+# The patched package is ../pkgs/ffmpeg-iris (also the flake's
+# packages.ffmpeg-iris). Only the ffmpeg CLI is replaced (hiPrio). Overlaying pkgs.ffmpeg would
 # rebuild every package that links libavcodec; those keep the stock library.
 { pkgs, lib, ... }:
 let
-  ffmpegIris = pkgs.ffmpeg.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [
-      ../patches/ffmpeg/0001-avcodec-v4l2_buffers-copy-only-the-frame-rows-into-packed-buffers.patch
-    ];
-  });
+  ffmpegIris = import ../pkgs/ffmpeg-iris { inherit lib; inherit (pkgs) ffmpeg; };
 in
 {
   environment.systemPackages = [ (lib.hiPrio ffmpegIris) ];

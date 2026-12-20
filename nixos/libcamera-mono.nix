@@ -9,12 +9,11 @@
 # Almost the whole desktop links libcamera through PipeWire, so instead of
 # rebuilding it all the patched library is swapped into the closure by store
 # path (system.replaceDependencies). The derivation keeps the same name, which
-# that requires.
-{ pkgs, ... }:
+# that requires. The patched package is ../pkgs/libcamera (also the flake's
+# packages.libcamera-mono).
+{ lib, pkgs, ... }:
 let
-  libcameraMono = pkgs.libcamera.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ../pkgs/libcamera/softisp-mono-10bit-packed.patch ];
-  });
+  libcameraMono = import ../pkgs/libcamera { inherit lib; inherit (pkgs) libcamera; };
 in
 {
   system.replaceDependencies.replacements = [

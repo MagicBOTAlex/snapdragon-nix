@@ -34,12 +34,13 @@ let
 in
 {
   # nixpkgs lists v4l2-relayd for x86_64 only (it comes from Intel's IPU6
-  # stack); it is plain C + GStreamer and builds on aarch64.
+  # stack); it is plain C + GStreamer and builds on aarch64. ../pkgs/v4l2-relayd
+  # (also the flake's packages.v4l2-relayd) allows aarch64.
   nixpkgs.overlays = [
     (final: prev: {
-      v4l2-relayd = prev.v4l2-relayd.overrideAttrs (old: {
-        meta = old.meta // { platforms = lib.platforms.linux; };
-      });
+      v4l2-relayd = import ../pkgs/v4l2-relayd {
+        inherit (prev) lib stdenv v4l2-relayd;
+      };
     })
   ];
 
