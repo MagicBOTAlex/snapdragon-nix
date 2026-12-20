@@ -16,6 +16,7 @@
   pm8941-pwrkey = pkgs.callPackage ../pkgs/pm8941-pwrkey { inherit kernel disabledGroups; };
   sbsa-gwdt = pkgs.callPackage ../pkgs/sbsa-gwdt { inherit kernel disabledGroups; };
   qcom-camss = pkgs.callPackage ../pkgs/qcom-camss { inherit kernel disabledGroups; };
+  qcom-audio = pkgs.callPackage ../pkgs/qcom-audio { inherit kernel disabledGroups; };
   leds-lm3644 = pkgs.callPackage ../pkgs/leds-lm3644 { inherit kernel; };
   rtc-cntp = pkgs.callPackage ../pkgs/rtc-cntp { inherit kernel; };
   ov05c10 = pkgs.callPackage ../pkgs/ov05c10 { inherit kernel; };

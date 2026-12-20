@@ -73,11 +73,13 @@
     # kept verbatim. 0005 supersedes our former 2632. 0008/0009 (DRE PA gain,
     # volume-limit bypass) are left out on purpose, so the gain caps stay;
     # 0010 is not needed while V/I runs at 48 kHz.
+    # They only touch modular sound drivers, so they are built into the
+    # qcom-audio replacement module (pkgs/qcom-audio), not the kernel.
     {
       name = "asoc-wsa884x-visense-2ch";
       file = ./2661-ASoC-codecs-wsa884x-enable-both-V-and-I-channels-of-.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "wsa884x VISENSE port: both channels (V and I).";
@@ -86,7 +88,7 @@
       name = "asoc-wsa884x-vi-capture-dai";
       file = ./2662-ASoC-codecs-wsa884x-add-V-I-sense-feedback-capture-D.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "wsa884x \"SPKR VI\" capture DAI with its own TX SoundWire stream.";
@@ -95,7 +97,7 @@
       name = "asoc-q6apm-dai-s32-capture";
       file = ./2663-ASoC-qcom-q6apm-dai-allow-S32_LE-capture.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "q6apm-dai: S32_LE capture (V and I packed in one 32-bit word).";
@@ -104,7 +106,7 @@
       name = "asoc-audioreach-module-cfg-any";
       file = ./2664-ASoC-qcom-audioreach-send-topology-module-config-to-.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Topology module config blobs sent to every module (after the driver's params).";
@@ -113,7 +115,7 @@
       name = "asoc-audioreach-module-cfg-fix";
       file = ./2665-ASoC-qcom-topology-fix-module-config-blob-handling.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Blob size fix (supersedes our 2632) and one SET_CFG per param.";
@@ -122,7 +124,7 @@
       name = "asoc-audioreach-ctrl-links";
       file = ./2666-ASoC-qcom-audioreach-add-module-control-links.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "Control links (SP_VI -> SP, intent 0x08001204) from topology tokens 277..280.";
@@ -131,7 +133,7 @@
       name = "asoc-audioreach-sp-vi-chmap";
       file = ./2667-ASoC-qcom-audioreach-fix-speaker-protection-VI-chann.patch;
       group = "audio-vi";
-      where = "kernel";
+      where = "module:qcom-audio";
       upstream = "local";
       dropWhen = "x1e-speakers is in the kernel source";
       why = "SP_VI channel map [2,1,4,3] (Isense low half, Vsense high half).";
@@ -226,7 +228,8 @@
   # linux,gic-lpi-tables reserved region from dts/aspire14-gic-lpi.dtso.
   # The audio ones (2631, 2643, 2644, 2646, 2648, 2651) make the sound stack
   # reloadable, which nixos/hibernate.nix relies on: it unloads audio around
-  # the image.
+  # the image. All but 2651 (the reset core, built in) are sound driver code
+  # and go to the qcom-audio replacement module.
   # The name is the file name without .patch.
   ++ map
     (
@@ -244,6 +247,7 @@
     [
       {
         stem = "2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering";
+        where = "module:qcom-audio";
         why = "NULL dereference in the q6dsp clock driver when the ADSP restarts.";
       }
       {
@@ -297,18 +301,22 @@
       }
       {
         stem = "2643-ASoC-codecs-wcd938x-remove-the-irq-domain-on-unbind";
+        where = "module:qcom-audio";
         why = "The WCD938x codec cannot be reloaded (IRQ domain leak).";
       }
       {
         stem = "2644-soundwire-qcom-dispose-of-the-irq-mapping-on-remove";
+        where = "module:qcom-audio";
         why = "The SoundWire controller cannot be reloaded (stale IRQ mapping).";
       }
       {
         stem = "2646-soundwire-qcom-disable-runtime-pm-on-remove";
+        where = "module:qcom-audio";
         why = "The next SoundWire probe oopses in sdw_bus_exit_clk_stop() after a remove.";
       }
       {
         stem = "2648-ASoC-qcom-q6apm-complete-the-unmap-command-with-its-own-opcode";
+        where = "module:qcom-audio";
         why = "Every q6apm unmap waits for a 5 s timeout; unbinding the card took 20 s.";
       }
       {

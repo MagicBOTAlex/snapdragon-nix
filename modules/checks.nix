@@ -28,6 +28,7 @@ let
     "pm8941-pwrkey"
     "sbsa-gwdt"
     "qcom-camss"
+    "qcom-audio"
     "leds-lm3644"
     "rtc-cntp"
     "ov05c10"
