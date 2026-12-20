@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Type text on the laptop when its OS uses the Danish layout. The S3 sends US
+# keycodes, so symbols that live elsewhere on a Danish keyboard are remapped,
+# and AltGr-only symbols ({ } [ ] $ | @) are sent with Right Alt (not Ctrl+Alt: Windows
+# Terminal binds Ctrl+Alt+1..9 to tab switching).
+# No backslash or apostrophe (they need ISO-only keys); use [char]92 / "..." instead.
+#   aspire-type-dk 'text'        type without Enter
+#   aspire-type-dk -n 'text'     type, then Enter
+set -euo pipefail
+ENTER=0; [ "${1:-}" = -n ] && { ENTER=1; shift; }
+BR=${BRIDGE:-192.168.50.7}
+python3 - "$*" <<'PY' | nc -w 5 "$BR" 25 >/dev/null
+import sys
+# Danish char -> US char at the same key position (unshifted/shifted)
+plain = {'-': '/', '/': '&', ';': '<', ':': '>', '"': '@', '=': ')', '(': '*', ')': '(',
+         '_': '?', '+': '-', '*': '|', '?': '_', '&': '^', '%': '%', '!': '!', '#': '#'}
+# Danish AltGr symbols -> US key to combine with ctrl+alt
+altgr = {'@': '2', '$': '4', '{': '7', '[': '8', ']': '9', '}': '0', '|': '='}
+out, buf = [], ''
+def flush():
+    # the S3 trims each command line, so trailing spaces go as explicit keys
+    global buf
+    body = buf.rstrip(' ')
+    if body: out.append('type ' + body)
+    out.extend(['key space'] * (len(buf) - len(body)))
+    buf = ''
+for c in sys.argv[1]:
+    if c in altgr:
+        flush()
+        out.append('key altgr+' + altgr[c])
+    elif c == ' ':
+        buf += ' '
+    else:
+        buf += plain.get(c, c)
+flush()
+print('\n'.join(out))
+PY
+if [ $ENTER = 1 ]; then printf 'key enter\n' | nc -w 3 "$BR" 25 >/dev/null; fi
+true

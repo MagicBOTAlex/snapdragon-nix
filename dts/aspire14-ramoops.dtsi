@@ -1,0 +1,27 @@
+
+/* x1p42100-acer-aspire-14-ai: ramoops (pstore RAM backend) so panic/oops logs survive a
+ * warm reset (panic=10 reboot, watchdog reset). notes/suspend.md.
+ *
+ * 1 MiB at 0x9_0000_0000, in the middle of the high DDR bank (0x8_8000_0000..0xf_ffff_ffff,
+ * EFI conventional memory). It is far away from every DT carve-out (all below 0x1_0000_0000),
+ * from the UEFI allocations seen at runtime (below 4 GiB), and from the kernel's top-down memblock
+ * allocations (0xf_d8ba_0000 and up). no-map: the reservation fails with -EBUSY if the EFI stub's
+ * KASLR placement put the kernel image on top of it; suspend.nix checks for that before it loads
+ * ramoops (the module is blacklisted for udev autoload).
+ * CONFIG_PSTORE_CONSOLE/FTRACE/PMSG are off in this kernel, so only dmesg records are written:
+ * 6 x 128 KiB records + 256 KiB console zone (unused until PSTORE_CONSOLE=y). */
+/ {
+	reserved-memory {
+		ramoops@900000000 {
+			compatible = "ramoops";
+			reg = <0x9 0x00000000 0x0 0x00100000>;
+			no-map;
+
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x0>;
+			pmsg-size = <0x0>;
+			ecc-size = <16>;
+		};
+	};
+};

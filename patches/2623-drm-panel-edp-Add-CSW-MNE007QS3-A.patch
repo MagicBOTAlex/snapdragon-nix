@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <local@snapdragon-nix>
+Date: Thu, 3 Dec 2026 04:00:00 +0100
+Subject: [PATCH] drm/panel-edp: Add CSW MNE007QS3-A
+
+Add the CSW (CSOT) MNE007QS3-A 14.0" 1920x1200 120 Hz eDP panel used in
+the Acer Aspire 14 AI (A14-11M, Snapdragon X X1-26-100 / x1p42100).
+
+Without an entry, panel-edp hits the WARN_ON() in panel_edp_probe() and
+falls back to conservative timings:
+
+  panel-simple-dp-aux aux-aea0000.displayport-controller: Unknown panel CSW 0x1458, using conservative timings
+
+No datasheet is available for this panel. Use delay_200_500_e50 like the
+sibling MNE007QS3-6 (0x143f), MNE007QS3-7 (0x1448) and MNE007QS3-F
+(0x1487) entries.
+
+The panel's EDID also advertises a 30-120 Hz monitor range and
+Adaptive-Sync, which the msm DP driver now uses for VRR (see the
+drm/msm/dp patches).
+
+Notes (not part of the commit): the delays are copied from the QS3
+siblings, not from a datasheet. The panel works today with the
+conservative fallback timings.
+---
+ drivers/gpu/drm/panel/panel-edp.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-edp.c b/drivers/gpu/drm/panel/panel-edp.c
+--- a/drivers/gpu/drm/panel/panel-edp.c
++++ b/drivers/gpu/drm/panel/panel-edp.c
+@@ -2142,6 +2142,7 @@
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1448, &delay_200_500_e50, "MNE007QS3-7"),
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x144b, &delay_200_500_e80, "MNE001BS1-4"),
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1457, &delay_80_500_e80_p2e200, "MNE007QS3-8"),
++	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1458, &delay_200_500_e50, "MNE007QS3-A"),
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1462, &delay_200_500_e50, "MNE007QS5-2"),
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1465, &delay_200_500_e50, "MNE007QB1-1"),
+ 	EDP_PANEL_ENTRY('C', 'S', 'W', 0x1468, &delay_200_500_e50, "MNE007QB2-2"),

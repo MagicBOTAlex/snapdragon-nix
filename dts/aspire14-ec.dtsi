@@ -1,0 +1,25 @@
+/* x1p42100-acer-aspire-14-ai: Compal/ENE embedded controller (ACPI \_SB.I2C6 ENE9 @0x70).
+ * Fan control needs the SoC temperature fed into EC RAM 0xB0/0xB1; the acer-aspire-ai-ec
+ * driver does that. EC SCI = GIO0._AEI pin 0x140 = tlmm 66, Edge,
+ * ActiveLow, ExclusiveAndWake. Not "qcom,hamoa-crd-ec": different protocol. */
+&i2c5 {
+	embedded-controller@70 {
+		compatible = "acer,aspire-14-ai-ec";
+		reg = <0x70>;
+
+		interrupts-extended = <&tlmm 66 IRQ_TYPE_EDGE_FALLING>;
+		wakeup-source;
+
+		pinctrl-0 = <&ec_int_n_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	ec_int_n_default: ec-int-n-state {
+		pins = "gpio66";
+		function = "gpio";
+		/* ACPI says PullUp, but the EC drives the line high (as on CRD) */
+		bias-disable;
+	};
+};

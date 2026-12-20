@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# libcamera SoftISP ("simple" IPA) tuning for the OmniVision OV05C10 front webcam
+# of the Acer Aspire 14 AI (x1p42100). Keys checked against libcamera 0.7.2
+# src/ipa/simple/algorithms/{blc,awb,ccm,adjust,agc}.cpp. Only these five
+# algorithms exist in 0.7.2 (no Lut, no LSC, no denoise). See lab/notes/camtune.md.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  # 16-bit scale; SoftISP uses blackLevel >> 8 (8-bit) and one level for all
+  # channels and gains. reference black level: 1008/16383 at 1x gain
+  # (8-bit 15.75) falling to ~910 at >=16x (8-bit 14.2). 3584 >> 8 = 14 avoids
+  # crushing/green-shifting dark, high-gain frames; at low gain it leaves
+  # ~1.7/255 of pedestal (barely visible). Without this key SoftISP guesses
+  # the level from the 2 % histogram tail (12 in a dark room: grey haze).
+  - BlackLevel:
+      blackLevel: 3584
+  # Grey-world; 0.7.2 reads no tuning keys for Awb.
+  - Awb:
+  # Row-major RGB->RGB, applied after AWB gains (shader: rgb = ccm * rgb).
+  # Matrices: reference indoor CCM band (lux index 270-350), blended 50 %
+  # toward identity (rows still sum to 1) because the full-strength matrices
+  # (diagonal ~2.0-2.4) double the colour noise; SoftISP has no denoise.
+  # ct keys: SoftISP's estimateCCT() is a generic sRGB estimate, not sensor
+  # calibrated. On this module's golden grey points it reports 6205 K for
+  # 5000 K and 3661 K for 3000 K, so each reference band centre is remapped
+  # (linear in mired) to the value SoftISP will actually report.
+  - Ccm:
+      ccms:
+        - ct: 2980   # reference 2450 K band
+          ccm: [  1.490, -0.480, -0.009,
+                 -0.185,  1.223, -0.038,
+                 -0.160, -0.595,  1.754 ]
+        - ct: 3660   # reference 3000 K band
+          ccm: [  1.692, -0.656, -0.036,
+                 -0.132,  1.153, -0.021,
+                 -0.039, -0.653,  1.692 ]
+        - ct: 4920   # reference 4000 K band
+          ccm: [  1.502, -0.653,  0.151,
+                 -0.132,  1.207, -0.074,
+                 -0.009, -0.452,  1.462 ]
+        - ct: 6850   # reference 5500 K band
+          ccm: [  1.534, -0.553,  0.019,
+                 -0.096,  1.175, -0.079,
+                  0.021, -0.446,  1.425 ]
+        - ct: 9170   # reference 7250 K band
+          ccm: [  1.557, -0.624,  0.067,
+                 -0.081,  1.171, -0.090,
+                  0.050, -0.425,  1.375 ]
+  # Gamma 2.2 / contrast / saturation controls (the old "Lut" algorithm).
+  - Adjust:
+  # Exposure + analogue gain; no tuning keys in 0.7.2.
+  - Agc:
+...

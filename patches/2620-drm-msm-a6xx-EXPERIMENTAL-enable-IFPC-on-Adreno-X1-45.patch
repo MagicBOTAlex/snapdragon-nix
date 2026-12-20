@@ -1,0 +1,117 @@
+From 5eb4aec6732740bb6b36e7525b7fc941ad83d258 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Wed, 2 Dec 2026 23:54:04 +0100
+Subject: [PATCH] drm/msm/a6xx: EXPERIMENTAL: enable IFPC on Adreno X1-45
+ (gen71500)
+
+Inter-frame power collapse lets the GMU power down the GX domain
+between submits while the GPU stays runtime-active. Upstream enables it
+for X1-85 (0x43050c01, same ADRENO_7XX_GEN2 family, same a740 HWCG and
+a730 protect tables) and A750, but not for X1-45 (0x43030c00, Purwa).
+The GMU firmware for this SoC supports IFPC.
+
+Add ADRENO_QUIRK_IFPC and the A750/X1-85 IFPC save/restore list to the
+X1-45 entry. The list's 48 CP_PROTECT slots match a730_protect.
+
+Also add msm.disable_ifpc=1 to fall back to the old behaviour at boot
+without rebuilding, and key a6xx_progress() on the GMU idle level rather
+than the catalog quirk so that the fallback keeps soft hang detection.
+
+Not validated by Qualcomm for this chip: the IFPC register list for
+gen71500 may differ from the A750 one, and gen71500_gmu.bin v4.6.4 may
+not support HFI_FEATURE_IFPC. Failure modes are GPU hangs/recovery
+("hangcheck", "GMU fence error", "timed out waiting for GX") or
+rendering corruption after power collapse.
+---
+ drivers/gpu/drm/msm/adreno/a6xx_catalog.c  | 6 ++++--
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c      | 6 +++++-
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c      | 2 +-
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 4 ++++
+ 4 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+index 90a0c7f..4eb03cf 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+@@ -1382,7 +1382,7 @@ static const uint32_t a7xx_pwrup_reglist_regs[] = {
+ 
+ DECLARE_ADRENO_REGLIST_LIST(a7xx_pwrup_reglist);
+ 
+-/* Applicable for X185, A750 */
++/* Applicable for X185, A750, X1-45 (experimental) */
+ static const u32 a750_ifpc_reglist_regs[] = {
+ 	REG_A6XX_TPL1_BICUBIC_WEIGHTS_TABLE(0),
+ 	REG_A6XX_TPL1_BICUBIC_WEIGHTS_TABLE(1),
+@@ -1659,13 +1659,15 @@ static const struct adreno_info a7xx_gpus[] = {
+ 		.inactive_period = DRM_MSM_INACTIVE_PERIOD,
+ 		.quirks = ADRENO_QUIRK_HAS_CACHED_COHERENT |
+ 			  ADRENO_QUIRK_HAS_HW_APRIV |
+-			  ADRENO_QUIRK_PREEMPTION,
++			  ADRENO_QUIRK_PREEMPTION |
++			  ADRENO_QUIRK_IFPC,
+ 		.funcs = &a7xx_gpu_funcs,
+ 		.a6xx = &(const struct a6xx_info) {
+ 			.hwcg = a740_hwcg,
+ 			.protect = &a730_protect,
+ 			.pwrup_reglist = &a7xx_pwrup_reglist,
+ 			.dyn_pwrup_reglist = &a7xx_dyn_pwrup_reglist,
++			.ifpc_reglist = &a750_ifpc_reglist,
+ 			.gbif_cx = a640_gbif,
+ 			.gmu_chipid = 0x70f0000,
+ 			.gmu_cgc_mode = 0x00020222,
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index a1cc1f9..14da438 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -2294,6 +2294,7 @@ err_clk:
+ 
+ static int a6xx_gmu_pdev_bind(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
+ {
++	extern bool disable_ifpc;
+ 	struct platform_device *pdev = of_find_device_by_node(node);
+ 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+ 	struct msm_gpu *gpu = &adreno_gpu->base;
+@@ -2313,8 +2314,11 @@ static int a6xx_gmu_pdev_bind(struct a6xx_gpu *a6xx_gpu, struct device_node *nod
+ 		return ret;
+ 
+ 	/* Set GMU idle level */
+-	gmu->idle_level = (adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC) ?
++	gmu->idle_level = ((adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC) &&
++			   !disable_ifpc) ?
+ 		GMU_IDLE_STATE_IFPC : GMU_IDLE_STATE_ACTIVE;
++	if (gmu->idle_level == GMU_IDLE_STATE_IFPC)
++		dev_info(&pdev->dev, "IFPC enabled\n");
+ 
+ 	pm_runtime_enable(gmu->dev);
+ 
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index 1aeaba0..5d4005e 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -2419,7 +2419,7 @@ static bool a6xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+ 	 * Lets trust the hang detection in HW and lie to the caller that
+ 	 * there was progress.
+ 	 */
+-	if (to_adreno_gpu(gpu)->info->quirks & ADRENO_QUIRK_IFPC)
++	if (to_a6xx_gpu(to_adreno_gpu(gpu))->gmu.idle_level == GMU_IDLE_STATE_IFPC)
+ 		return true;
+ 
+ 	cp_state = (struct msm_cp_state) {
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index 82f7871..e201396 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -24,6 +24,10 @@ bool disable_acd;
+ MODULE_PARM_DESC(disable_acd, "Forcefully disable GPU ACD");
+ module_param_unsafe(disable_acd, bool, 0400);
+ 
++bool disable_ifpc;
++MODULE_PARM_DESC(disable_ifpc, "Disable GPU inter-frame power collapse even if the catalog enables it");
++module_param(disable_ifpc, bool, 0400);
++
+ static bool skip_gpu;
+ MODULE_PARM_DESC(skip_gpu, "Disable GPU driver register (0=enable GPU driver register (default), 1=skip GPU driver register");
+ module_param(skip_gpu, bool, 0400);
+-- 
+2.56.0
+

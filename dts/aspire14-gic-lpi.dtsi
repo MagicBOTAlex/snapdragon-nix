@@ -1,0 +1,11 @@
+// Fixed home for the GICv3 LPI property/pending tables (patch 2638), so the
+// boot kernel of a hibernation restore and the restored kernel use the same
+// addresses: once LPIs are enabled the redistributors cannot be re-pointed.
+// 1 MiB at the top of the 0x880000000 DRAM bank: 64K property table + 8x64K
+// pending tables. Mapped (no no-map); the kernel just never allocates it.
+&{/reserved-memory} {
+	gic_lpi_tables: gic-lpi-tables@8fff00000 {
+		compatible = "linux,gic-lpi-tables";
+		reg = <0x8 0xfff00000 0x0 0x100000>;
+	};
+};

@@ -1,0 +1,343 @@
+From 65128e391f336bd29907f172f761a880a50b3cd5 Mon Sep 17 00:00:00 2001
+From: Wenmeng Liu <wenmeng.liu@oss.qualcomm.com>
+Date: Wed, 2 Dec 2026 21:37:25 +0100
+Subject: [PATCH] media: qcom: camss: Add support for X1P42100 CAMSS
+
+Add CAMSS support for the Qualcomm X1P42100 (Purwa) SoC.
+
+The X1P42100 CAMSS is a cut-down variant of the X1E80100 (Hamoa)
+CAMSS. Compared to X1E80100 it has:
+- 2 x CSIPHY (CSIPHY0 and CSIPHY4) instead of 4
+- 1 x IFE instead of 2
+- only the ahb and hf_mnoc interconnect paths
+
+CSID1 and CSID2 have no corresponding IFE on X1P42100. Leave them out of
+the CSID resources, keeping the 1:1 CSID to VFE mapping CSID0->IFE0,
+CSID_LITE0->IFE_LITE0 and CSID_LITE1->IFE_LITE1.
+
+Signed-off-by: Wenmeng Liu <wenmeng.liu@oss.qualcomm.com>
+
+[BOTSnap backport to jglathe 7.3.3-jg-5, from v7
+ https://lore.kernel.org/r/20261127-purwa_camss-v7-1-b28b72e05214@oss.qualcomm.com
+ (v7 is based on camss-next and does not apply here):
+ - CSIPHY entries spelled out (no CAMSS_CSIPHY_RES_PHY_API macro, which
+   needs camss-next), with hw_ops like this tree's x1e80100 entries
+ - folded in the idea of v6 2/3 ("csid-680: Use HW CSID index for wrapper
+   IO path config") as an optional res->hw_id, falling back to csid->id
+   when 0, so the x1e80100 tables in this tree stay unchanged
+ - camss_subdev_notifier_bound(): reject endpoint ports >= csiphy_num
+   instead of indexing past camss->csiphy[] (on X1P42100, CSIPHY4 is
+   port 1, not port 3 as on X1E80100)
+ - CAMSS_X1P42100 added to every CAMSS_X1E80100 version switch:
+   vfe_src_pad_code() (without it every RDI source pad code is 0 and
+   STREAMON fails with -EINVAL, plus a WARN per subdev open), and
+   csiphy_is_gen2()/csiphy_init() in camss-csiphy-3ph-1-0.c (legacy
+   non-PHY-API CSIPHY path: x1e80100 lane table at offset 0x1000)]
+---
+ .../platform/qcom/camss/camss-csid-680.c      |   2 +-
+ .../media/platform/qcom/camss/camss-csid.h    |   2 +
+ .../qcom/camss/camss-csiphy-3ph-1-0.c         |   2 +
+ drivers/media/platform/qcom/camss/camss-vfe.c |   2 +
+ drivers/media/platform/qcom/camss/camss.c     | 186 +++++++++++++++++-
+ drivers/media/platform/qcom/camss/camss.h     |   1 +
+ 6 files changed, 193 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-680.c b/drivers/media/platform/qcom/camss/camss-csid-680.c
+index 345a67c8f..6b5965e52 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid-680.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-680.c
+@@ -228,7 +228,7 @@ static void __csid_configure_top(struct csid_device *csid)
+ 
+ 	val = CSID_TOP_IO_PATH_CFG0_OUTPUT_IFE_EN | CSID_TOP_IO_PATH_CFG0_INTERNAL_CSID;
+ 	writel(val, csid->camss->csid_wrapper_base +
+-	    CSID_TOP_IO_PATH_CFG0(csid->id));
++	    CSID_TOP_IO_PATH_CFG0(csid->res->hw_id ?: csid->id));
+ }
+ 
+ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 port, u8 vc)
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/platform/qcom/camss/camss-csid.h
+index 5296b10f6..400b16fa1 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -141,6 +141,8 @@ struct csid_hw_ops {
+ 
+ struct csid_subdev_resources {
+ 	bool is_lite;
++	/* HW CSID index for the wrapper registers; 0 = use the resource index */
++	u8 hw_id;
+ 	const struct csid_hw_ops *hw_ops;
+ 	const struct parent_dev_ops *parent_dev_ops;
+ 	const struct csid_formats *formats;
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+index dac8d2ecf..56361fee0 100644
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -1141,6 +1141,7 @@ static bool csiphy_is_gen2(u32 version)
+ 	case CAMSS_8650:
+ 	case CAMSS_8775P:
+ 	case CAMSS_X1E80100:
++	case CAMSS_X1P42100:
+ 		ret = true;
+ 		break;
+ 	}
+@@ -1240,6 +1241,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
+ 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sc8280xp);
+ 		break;
+ 	case CAMSS_X1E80100:
++	case CAMSS_X1P42100:
+ 		regs->lane_regs = &lane_regs_x1e80100[0];
+ 		regs->lane_array_size = ARRAY_SIZE(lane_regs_x1e80100);
+ 		regs->offset = 0x1000;
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 319d19158..973a78da9 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -354,6 +354,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
+ 	case CAMSS_8650:
+ 	case CAMSS_8775P:
+ 	case CAMSS_X1E80100:
++	case CAMSS_X1P42100:
+ 		switch (sink_code) {
+ 		case MEDIA_BUS_FMT_YUYV8_1X16:
+ 		{
+@@ -2014,6 +2015,7 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
+ 	case CAMSS_8650:
+ 	case CAMSS_8775P:
+ 	case CAMSS_X1E80100:
++	case CAMSS_X1P42100:
+ 		ret = 16;
+ 		break;
+ 	default:
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index a4f31569b..25034e38a 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4500,6 +4500,166 @@ static const struct resources_wrapper csid_wrapper_res_x1e80100 = {
+ 	.reg = "csid_wrapper",
+ };
+ 
++static const struct camss_subdev_resources csiphy_res_x1p42100[] = {
++	/* CSIPHY0 */
++	{
++		.csiphy = {
++			.id = 0,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		},
++	},
++	/* CSIPHY4 */
++	{
++		.csiphy = {
++			.id = 4,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		},
++	},
++};
++
++static const struct camss_subdev_resources csid_res_x1p42100[] = {
++	/* CSID0 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "cpas_ahb", "cpas_fast_ahb",
++			   "csid", "csid_csiphy_rx" },
++		.clock_rate = { { 0 },
++				{ 80000000 },
++				{ 100000000, 200000000, 300000000, 400000000 },
++				{ 400000000, 480000000 },
++				{ 400000000, 480000000 }, },
++		.reg = { "csid0" },
++		.interrupt = { "csid0" },
++		.csid = {
++			.hw_id = 0,
++			.hw_ops = &csid_ops_680,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		},
++	},
++	/* CSID_LITE0 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "cpas_ahb", "cpas_fast_ahb",
++			   "vfe_lite_csid", "vfe_lite_cphy_rx" },
++		.clock_rate = { { 0 },
++				{ 80000000 },
++				{ 100000000, 200000000, 300000000, 400000000 },
++				{ 400000000, 480000000 },
++				{ 400000000, 480000000 }, },
++		.reg = { "csid_lite0" },
++		.interrupt = { "csid_lite0" },
++		.csid = {
++			.hw_id = 3,
++			.is_lite = true,
++			.hw_ops = &csid_ops_680,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	},
++	/* CSID_LITE1 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "cpas_ahb", "cpas_fast_ahb",
++			   "vfe_lite_csid", "vfe_lite_cphy_rx" },
++		.clock_rate = { { 0 },
++				{ 80000000 },
++				{ 100000000, 200000000, 300000000, 400000000 },
++				{ 400000000, 480000000 },
++				{ 400000000, 480000000 }, },
++		.reg = { "csid_lite1" },
++		.interrupt = { "csid_lite1" },
++		.csid = {
++			.hw_id = 4,
++			.is_lite = true,
++			.hw_ops = &csid_ops_680,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	},
++};
++
++static const struct camss_subdev_resources vfe_res_x1p42100[] = {
++	/* IFE0 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_rt_axi", "cpas_ahb", "cpas_fast_ahb",
++			   "cpas_vfe0", "vfe0_fast_ahb", "vfe0" },
++		.clock_rate = { { 400000000 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 432000000, 594000000, 675000000, 727000000 }, },
++		.reg = { "vfe0" },
++		.interrupt = { "vfe0" },
++		.vfe = {
++			.line_num = 3,
++			.pd_name = "ife0",
++			.hw_ops = &vfe_ops_680,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		},
++	},
++	/* IFE_LITE_0 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_rt_axi", "cpas_ahb", "vfe_lite_ahb",
++			   "cpas_vfe_lite", "vfe_lite", "vfe_lite_csid" },
++		.clock_rate = { { 400000000 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 400000000, 480000000 },
++				{ 400000000, 480000000 }, },
++		.reg = { "vfe_lite0" },
++		.interrupt = { "vfe_lite0" },
++		.vfe = {
++			.is_lite = true,
++			.line_num = 4,
++			.hw_ops = &vfe_ops_680,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		},
++	},
++	/* IFE_LITE_1 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_rt_axi", "cpas_ahb", "vfe_lite_ahb",
++			   "cpas_vfe_lite", "vfe_lite", "vfe_lite_csid" },
++		.clock_rate = { { 400000000 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 400000000, 480000000 },
++				{ 400000000, 480000000 }, },
++		.reg = { "vfe_lite1" },
++		.interrupt = { "vfe_lite1" },
++		.vfe = {
++			.is_lite = true,
++			.line_num = 4,
++			.hw_ops = &vfe_ops_680,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		},
++	},
++};
++
++static const struct resources_icc icc_res_x1p42100[] = {
++	{
++		.name = "ahb",
++		.icc_bw_tbl.avg = 150000,
++		.icc_bw_tbl.peak = 300000,
++	},
++	{
++		.name = "hf_mnoc",
++		.icc_bw_tbl.avg = 2097152,
++		.icc_bw_tbl.peak = 2097152,
++	},
++};
++
+ /*
+  * camss_add_clock_margin - Add margin to clock frequency rate
+  * @rate: Clock frequency rate
+@@ -5178,7 +5338,14 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
+ 	struct camss_async_subdev *csd =
+ 		container_of(asd, struct camss_async_subdev, asd);
+ 	u8 id = csd->interface.csiphy_id;
+-	struct csiphy_device *csiphy = &camss->csiphy[id];
++	struct csiphy_device *csiphy;
++
++	/* The port number indexes csiphy[]; reject ports this SoC lacks. */
++	if (id >= camss->res->csiphy_num) {
++		dev_err(camss->dev, "no CSIPHY for port %u\n", id);
++		return -EINVAL;
++	}
++	csiphy = &camss->csiphy[id];
+ 
+ 	csiphy->cfg.csi2 = &csd->interface.csi2;
+ 	subdev->host_priv = csiphy;
+@@ -5761,6 +5928,22 @@ static const struct camss_resources x1e80100_resources = {
+ 	.vfe_num = ARRAY_SIZE(vfe_res_x1e80100),
+ };
+ 
++static const struct camss_resources x1p42100_resources = {
++	.version = CAMSS_X1P42100,
++	.pd_name = "top",
++	.csiphy_res = csiphy_res_x1p42100,
++	.tpg_res = tpg_res_x1e80100,
++	.csid_res = csid_res_x1p42100,
++	.vfe_res = vfe_res_x1p42100,
++	.csid_wrapper_res = &csid_wrapper_res_x1e80100,
++	.icc_res = icc_res_x1p42100,
++	.icc_path_num = ARRAY_SIZE(icc_res_x1p42100),
++	.csiphy_num = ARRAY_SIZE(csiphy_res_x1p42100),
++	.tpg_num = ARRAY_SIZE(tpg_res_x1e80100),
++	.csid_num = ARRAY_SIZE(csid_res_x1p42100),
++	.vfe_num = ARRAY_SIZE(vfe_res_x1p42100),
++};
++
+ static const struct of_device_id camss_dt_match[] = {
+ 	{ .compatible = "qcom,msm8916-camss", .data = &msm8916_resources },
+ 	{ .compatible = "qcom,msm8939-camss", .data = &msm8939_resources },
+@@ -5780,6 +5963,7 @@ static const struct of_device_id camss_dt_match[] = {
+ 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
+ 	{ .compatible = "qcom,sm8650-camss", .data = &sm8650_resources },
+ 	{ .compatible = "qcom,x1e80100-camss", .data = &x1e80100_resources },
++	{ .compatible = "qcom,x1p42100-camss", .data = &x1p42100_resources },
+ 	{ }
+ };
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
+index 698694d30..7da0859d6 100644
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -97,6 +97,7 @@ enum camss_version {
+ 	CAMSS_8650,
+ 	CAMSS_8775P,
+ 	CAMSS_X1E80100,
++	CAMSS_X1P42100,
+ };
+ 
+ enum icc_count {
+-- 
+2.56.0
+

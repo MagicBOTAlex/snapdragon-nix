@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/embedded-controller/acer,aspire-14-ai-ec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Acer Aspire 14 AI / 16 AI Embedded Controller
+
+maintainers:
+  - BOTAlex <zhentao2004@gmail.com>
+
+description:
+  The Acer Aspire 14 AI and 16 AI, Qualcomm Snapdragon X (x1p42100) laptops,
+  have a Compal/ENE embedded controller on I2C at address 0x70. It runs the
+  fan curve from a SoC temperature that the host writes into its RAM, reports
+  fan speed and board thermistors, and signals events (fan, thermal, battery,
+  AC, USB-C) on an interrupt line.
+
+  It speaks the same EC RAM protocol as the Lenovo Yoga Slim 7x Gen 11
+  controller, not the Qualcomm reference EC protocol.
+
+properties:
+  compatible:
+    const: acer,aspire-14-ai-ec
+
+  reg:
+    const: 0x70
+
+  interrupts:
+    maxItems: 1
+    description:
+      Active-low event line; each falling edge means an event is queued.
+
+  wakeup-source: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        embedded-controller@70 {
+            compatible = "acer,aspire-14-ai-ec";
+            reg = <0x70>;
+
+            interrupts-extended = <&tlmm 66 IRQ_TYPE_EDGE_FALLING>;
+            wakeup-source;
+
+            pinctrl-0 = <&ec_int_n_default>;
+            pinctrl-names = "default";
+        };
+    };
+...

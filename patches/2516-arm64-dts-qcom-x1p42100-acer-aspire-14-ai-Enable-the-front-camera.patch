@@ -1,0 +1,194 @@
+From 072692a2e6da464b1eb699ee32b1e6ce32ea1a8b Mon Sep 17 00:00:00 2001
+From: BOTSnap <botmain@BOTSnap>
+Date: Wed, 2 Dec 2026 21:38:26 +0100
+Subject: [PATCH] arm64: dts: qcom: x1p42100-acer-aspire-14-ai: Enable the
+ front camera
+
+Describe the user-facing RGB camera, an OmniVision OV05C10 on CCI1 bus 1
+at 0x10, behind CSIPHY4 (2 data lanes).
+
+Wiring: reset on gpio237 (active low), a
+GPIO-switched sensor rail on gpio37 (4 ms before reset release), a shared
+camera rail on gpio83, MCLK4 on gpio100. The rail roles of gpio37/gpio83
+are inferred; no PMIC LDO is voted for the sensor.
+
+Switch CAMSS to the x1p42100 description (one IFE, CSIPHY0/4 as ports 0
+and 1), which needs the X1P42100 CAMSS driver support.
+
+The MCLK runs at 24 MHz rather than the 19.2 MHz Windows uses, because
+the only available register table (AMD's driver) is built for 24 MHz.
+
+The sensor is in the CAM_CC_TITAN_TOP_GDSC power domain: the MCLK4
+branch clock cannot be enabled while that GDSC is off (CAMSS runtime
+suspended), e.g. on a late sensor probe.
+
+The IR camera (HM1092 on CCI0/CSIPHY0) is not described.
+---
+ .../dts/qcom/x1p42100-acer-aspire-14-ai.dts   | 142 ++++++++++++++++++
+ 1 file changed, 142 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts b/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
+index 63c57bf..0b478dd 100644
+--- a/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
++++ b/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
+@@ -5,11 +5,48 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/phy/phy.h>
++
+ #include "x1p42100-acer-aspire-ai.dtsi"
+ 
+ / {
+ 	model = "Acer Aspire 14 AI (A14-11M)";
+ 	compatible = "acer,aspire-a14-11m", "qcom,x1p42100";
++
++	/*
++	 * Front camera rails. The Windows ACPI resources (CAMF_RES_QRD) drive
++	 * gpio37 high, wait 4 ms, then release the sensor reset; no PMIC LDO
++	 * is voted. gpio37 is assumed to switch the sensor's AVDD/DVDD.
++	 */
++	vreg_cam_rgb: regulator-cam-rgb {
++		compatible = "regulator-fixed";
++		regulator-name = "VREG_CAM_RGB";
++
++		gpio = <&tlmm 37 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <4000>;
++
++		pinctrl-0 = <&cam_rgb_pwr_default>;
++		pinctrl-names = "default";
++	};
++
++	/*
++	 * gpio83 is driven high by the camera platform resources (CAMP_RES_QRD)
++	 * whenever any camera is on; assumed to be the shared 1.8 V DOVDD switch.
++	 */
++	vreg_cam_1p8: regulator-cam-1p8 {
++		compatible = "regulator-fixed";
++		regulator-name = "VREG_CAM_1P8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++
++		gpio = <&tlmm 83 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&cam_io_pwr_default>;
++		pinctrl-names = "default";
++	};
+ };
+ 
+ &gpu_zap_shader {
+@@ -29,3 +66,108 @@
+ 
+ 	status = "okay";
+ };
++
++&camss {
++	/*
++	 * Purwa has one IFE and only CSIPHY0/4; with the x1p42100 resources
++	 * the ports are numbered by CSIPHY resource: port@0 = CSIPHY0,
++	 * port@1 = CSIPHY4. purwa.dtsi does not switch this yet.
++	 */
++	compatible = "qcom,x1p42100-camss", "simple-mfd";
++
++	power-domains = <&camcc CAM_CC_IFE_0_GDSC>,
++			<&camcc CAM_CC_TITAN_TOP_GDSC>;
++	power-domain-names = "ife0",
++			     "top";
++
++	status = "okay";
++
++	ports {
++		port@1 {
++			camss_csiphy4_ov05c10_ep: endpoint@0 {
++				reg = <0>;
++				clock-lanes = <7>;
++				data-lanes = <0 1>;
++				remote-endpoint = <&ov05c10_ep>;
++			};
++		};
++	};
++};
++
++&cci1 {
++	status = "okay";
++};
++
++&cci1_i2c1 {
++	/* OV05C10 in a Chicony module ("ACER QHD User Facing") */
++	camera@10 {
++		compatible = "ovti,ov05c10";
++		reg = <0x10>;
++
++		reset-gpios = <&tlmm 237 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_rgb_default>;
++		pinctrl-names = "default";
++
++		/* Windows runs 19.2 MHz; the driver's PLL table needs 24 MHz */
++		clocks = <&camcc CAM_CC_MCLK4_CLK>;
++		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
++		assigned-clock-rates = <24000000>;
++
++		/* MCLK4's branch sits behind TITAN_TOP; keep it on while powered */
++		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
++
++		orientation = <0>; /* front */
++
++		avdd-supply = <&vreg_cam_rgb>;
++		dvdd-supply = <&vreg_cam_rgb>;
++		dovdd-supply = <&vreg_cam_1p8>;
++
++		port {
++			ov05c10_ep: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <900000000>;
++				remote-endpoint = <&camss_csiphy4_ov05c10_ep>;
++			};
++		};
++	};
++};
++
++&csiphy4 {
++	vdda-0p8-supply = <&vreg_l2c_0p8>;
++	vdda-1p2-supply = <&vreg_l1c_1p2>;
++	phy-type = <PHY_TYPE_DPHY>;
++
++	status = "okay";
++};
++
++&tlmm {
++	cam_io_pwr_default: cam-io-pwr-default-state {
++		pins = "gpio83";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_rgb_default: cam-rgb-default-state {
++		mclk-pins {
++			pins = "gpio100";
++			function = "cam_aon";
++			drive-strength = <16>;
++			bias-disable;
++		};
++
++		reset-n-pins {
++			pins = "gpio237";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	cam_rgb_pwr_default: cam-rgb-pwr-default-state {
++		pins = "gpio37";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++};
+-- 
+2.56.0
+

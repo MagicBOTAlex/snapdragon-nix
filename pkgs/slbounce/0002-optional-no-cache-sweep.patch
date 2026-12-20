@@ -1,0 +1,27 @@
+From: snapdragon-nix <noreply@localhost>
+Subject: [PATCH] bounce: make the blanket cache sweep optional
+
+-DSLBOUNCE_NO_CACHE_SWEEP drops the clear_dcache_range() loop over all
+Loader/BootServices/Runtime ranges before ExitBootServices(). On the
+Surface Pro 12 (X1P42100) the sweep crashed inside clear_dcache_range()
+and removing it had no ill effect (TravMurav/slbounce#13). Default
+builds keep the sweep.
+
+--- a/src/bounce_main.c
++++ b/src/bounce_main.c
+@@ -114,6 +114,7 @@ EFI_STATUS sl_ExitBootServices(EFI_HANDLE ImageHandle, UINTN MapKey)
+ 	 * all the cache.
+ 	 */
+ 
++#ifndef SLBOUNCE_NO_CACHE_SWEEP
+ 	EFI_MEMORY_DESCRIPTOR *MemoryEntry;
+ 	for (int i = 0; i < LastMemoryMapSize / LastDescriptorSize; ++i) {
+ 		MemoryEntry = (EFI_MEMORY_DESCRIPTOR*)((UINT8*)LastMemoryMap + LastDescriptorSize * i);
+@@ -132,6 +133,7 @@ EFI_STATUS sl_ExitBootServices(EFI_HANDLE ImageHandle, UINTN MapKey)
+ 			break;
+ 		}
+ 	}
++#endif
+ 
+ 	EFI_STATUS status = uefi_call_wrapper(real_ExitBootServices, 2, ImageHandle, MapKey);
+ 	if (EFI_ERROR(status))

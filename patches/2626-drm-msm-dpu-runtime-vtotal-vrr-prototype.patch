@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <local@snapdragon-nix>
+Date: Thu, 3 Dec 2026 05:30:00 +0100
+Subject: [PATCH] drm/msm/dpu: EXPERIMENTAL runtime vtotal update (VRR)
+
+Add msm.vrr_hz=<Hz> and msm.vrr_min_hz=<Hz> (default 48).
+
+* vrr_hz != 0 forces that refresh (test knob).
+* vrr_hz == 0 follows the CRTC VRR_ENABLED property: the interface runs at
+  vrr_min_hz while the compositor enables adaptive sync, and returns to the
+  native timing when it is disabled.
+
+The interface timing is rewritten at the next frame commit with a stretched
+vertical total (everything else unchanged); the commit's own flush latches it.
+No flush is issued from IRQ context (that stalled the pipeline, measured).
+The cache is invalidated on mode set, and a probe logs the achieved interval.
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -185,6 +185,8 @@
+ 	struct dpu_kms *dpu_kms;
+ 	struct dpu_hw_cdm_cfg cdm_cfg;
+ 	struct drm_display_mode cached_mode;
++	/* vertical total programmed by the runtime VRR prototype (0 = native) */
++	u32 vrr_vtotal;
+ 	struct mutex vblank_ctl_lock;
+ 	enum dpu_enc_split_role split_role;
+ 	enum dpu_intf_mode intf_mode;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -12,6 +12,7 @@
+ #include "disp/msm_disp_snapshot.h"
+ #include "msm_dsc_helper.h"
+ 
++#include <linux/math64.h>
+ #include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_managed.h>
+ 
+@@ -254,6 +255,89 @@
+ 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+ }
+ 
++
++static unsigned int dpu_vid_vrr_hz;
++static unsigned int dpu_vid_vrr_min_hz = 48;
++module_param_named(vrr_hz, dpu_vid_vrr_hz, uint, 0644);
++MODULE_PARM_DESC(vrr_hz,
++	"Video-mode interface refresh target in Hz (0 = native, follow VRR_ENABLED). Stretches only the vertical total.");
++module_param_named(vrr_min_hz, dpu_vid_vrr_min_hz, uint, 0644);
++MODULE_PARM_DESC(vrr_min_hz,
++	"Refresh rate used when the compositor enables VRR and vrr_hz is 0 (default 48 Hz).");
++
++/*
++ * dpu_encoder_phys_vid_apply_vrr - reprogram the interface vertical total
++ * while the pipe is running (VRR prototype).
++ */
++static void dpu_encoder_phys_vid_apply_vrr(struct dpu_encoder_phys *phys_enc)
++{
++	struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
++	struct dpu_hw_intf_timing_params timing;
++	struct drm_display_mode mode;
++	const struct msm_format *fmt;
++	u64 vtotal;
++	u32 hz = READ_ONCE(dpu_vid_vrr_hz);
++	bool vrr_on = phys_enc->parent && phys_enc->parent->crtc &&
++		phys_enc->parent->crtc->state &&
++		phys_enc->parent->crtc->state->vrr_enabled;
++
++	if (!ctl || !phys_enc->hw_intf)
++		return;
++	if (!phys_enc->cached_mode.clock || !phys_enc->cached_mode.htotal)
++		return;
++
++	if (!hz && vrr_on)
++		hz = READ_ONCE(dpu_vid_vrr_min_hz);
++
++	if (hz) {
++		vtotal = div_u64((u64)phys_enc->cached_mode.clock * 1000,
++				 (u64)hz * phys_enc->cached_mode.htotal);
++		if (vtotal <= phys_enc->cached_mode.vtotal)
++			vtotal = phys_enc->cached_mode.vtotal;	/* clamp to native */
++	} else {
++		vtotal = phys_enc->cached_mode.vtotal;		/* native */
++	}
++
++	if (vtotal == phys_enc->vrr_vtotal)
++		return;
++
++	mode = phys_enc->cached_mode;
++	mode.vtotal = (int)vtotal;
++
++	fmt = mdp_get_format(&phys_enc->dpu_kms->base,
++			     dpu_encoder_get_drm_fmt(phys_enc), 0);
++	drm_mode_to_intf_timing_params(phys_enc, &mode, &timing);
++
++	phys_enc->hw_intf->ops.setup_timing_gen(phys_enc->hw_intf, &timing, fmt);
++	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
++	phys_enc->vrr_vtotal = (u32)vtotal;
++
++	DPU_DEBUG_VIDENC(phys_enc, "vrr: vtotal %u -> %llu (hz=%u vrr=%d)\n",
++			 phys_enc->cached_mode.vtotal, vtotal, hz, vrr_on);
++}
++
++/* Measure the achieved frame interval from the kickoff cadence. */
++static void dpu_encoder_phys_vid_vrr_probe(struct dpu_encoder_phys *phys_enc)
++{
++	static ktime_t last;
++	static atomic_t n = ATOMIC_INIT(0);
++	ktime_t now = ktime_get();
++	s64 us;
++
++	if (!last)
++		last = now;
++	us = ktime_to_us(ktime_sub(now, last));
++	last = now;
++
++	if (us <= 0)
++		return;
++	if (atomic_read(&n) && us < 1000000)
++		return;
++	atomic_inc(&n);
++	pr_info("vrr probe: target=%u Hz vtotal=%u frame=%lld us (~%lld Hz)\n",
++		dpu_vid_vrr_hz, phys_enc->vrr_vtotal, us, 1000000LL / us);
++}
++
+ static void dpu_encoder_phys_vid_setup_timing_engine(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -388,6 +472,9 @@
+ 		struct drm_crtc_state *crtc_state,
+ 		struct drm_connector_state *conn_state)
+ {
++	/* a new mode reprograms the timing: invalidate the VRR cache */
++	phys_enc->vrr_vtotal = 0;
++
+ 	phys_enc->irq[INTR_IDX_VSYNC] = phys_enc->hw_intf->cap->intr_vsync;
+ 
+ 	phys_enc->irq[INTR_IDX_UNDERRUN] = phys_enc->hw_intf->cap->intr_underrun;
+@@ -556,6 +643,9 @@
+ 	int rc;
+ 	struct drm_encoder *drm_enc;
+ 
++	dpu_encoder_phys_vid_apply_vrr(phys_enc);
++	dpu_encoder_phys_vid_vrr_probe(phys_enc);
++
+ 	drm_enc = phys_enc->parent;
+ 
+ 	ctl = phys_enc->hw_ctl;
+-- 
+2.56.0

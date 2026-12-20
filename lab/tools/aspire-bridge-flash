@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the ESP32-C3 bridge firmware and flash it: over the air by default,
+# or over USB with `--usb /dev/ttyACMx`.  Needs firmware/esp-bridge/secrets.h.
+#   BOARD=s3 (default) | c3
+#   BRIDGE=ip-or-host  (default 192.168.50.7 for s3, 192.168.50.55 for c3)
+# S3 USB fallback: its native USB runs TinyUSB, so hold BOOT while plugging in
+# to reach the ROM bootloader, then use --usb.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export ARDUINO_DIRECTORIES_DATA=$PWD/.arduino/data ARDUINO_DIRECTORIES_DOWNLOADS=$PWD/.arduino/dl ARDUINO_DIRECTORIES_USER=$PWD/.arduino/user
+if [ "${BOARD:-s3}" = c3 ]; then
+  FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=no_fs"; DEF=192.168.50.55; OUT=build
+else
+  FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=8M,PartitionScheme=default_8MB"; DEF=192.168.50.7; OUT=build-s3
+fi
+URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+AC="nix shell nixpkgs#arduino-cli -c arduino-cli"
+$AC core list | grep -q esp32:esp32 || { $AC core update-index --additional-urls $URL; $AC core install esp32:esp32 --additional-urls $URL; }
+$AC compile --fqbn "$FQBN" --output-dir firmware/esp-bridge/$OUT firmware/esp-bridge
+if [ "${1:-}" = "--usb" ]; then
+  $AC upload --fqbn "$FQBN" -p "${2:-/dev/ttyACM0}" --input-dir firmware/esp-bridge/$OUT firmware/esp-bridge
+else
+  OTA=$(grep OTA_PASS firmware/esp-bridge/secrets.h | cut -d'"' -f2)
+  python3 "$(find .arduino/data/packages/esp32/hardware -name espota.py | head -1)" \
+    -i "${BRIDGE:-$DEF}" -p 3232 -a "$OTA" -f firmware/esp-bridge/$OUT/esp-bridge.ino.bin
+fi

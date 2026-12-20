@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Press the laptop's power button via the ESP32-C6 servo (TCP :25).
+# Firmware: esp32:esp32:makergo_c6_supermini:CDCOnBoot=cdc,PartitionScheme=default (firmware/power-servo)
+#   aspire-power press          short press (power on / sleep)   [press <ms>]
+#   aspire-power hold 8000      long press (force power-off)
+#   aspire-power status         positions, presses, Wi-Fi
+#   aspire-power angle 95 | us 1500 | push | rest | off   (tuning)
+#   BRIDGE=ip-or-host  (default 192.168.50.91)
+set -euo pipefail
+[ $# -ge 1 ] || { sed -n '2,7p' "$0"; exit 1; }
+# hold can block for its full duration; give nc enough time to read the reply
+W=5; [ "$1" = hold ] && W=$(( ${2:-0} / 1000 + 5 ))
+printf '%s\n' "$*" | nc -w "$W" "${BRIDGE:-192.168.50.91}" 25

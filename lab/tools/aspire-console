@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Interactive serial console to the laptop via the ESP32-C3 bridge (Wi-Fi TCP :23).
+# Ctrl-] quits.  `-s` prints the bridge status line instead.
+#   BRIDGE=ip-or-host  (default 192.168.50.7)
+set -euo pipefail
+BRIDGE=${BRIDGE:-192.168.50.7}
+if [ "${1:-}" = "-s" ]; then exec nc -w 3 "$BRIDGE" 24; fi   # status line
+exec nix shell nixpkgs#socat -c socat -,rawer,escape=0x1d "TCP:$BRIDGE:23"   # Ctrl-] to quit

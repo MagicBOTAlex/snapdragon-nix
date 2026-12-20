@@ -1,0 +1,55 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] serial: qcom-geni: redo the port setup after hibernation restore
+
+The serial engine loses its firmware/protocol and FIFO configuration in the
+power cycle between writing and restoring a hibernation image, but
+port->setup still says qcom_geni_serial_port_setup() has run, so startup()
+skips it and the UART stays dead. On X1P42100 (Acer Aspire 14 AI) the
+Bluetooth UART then times out on the first HCI command.
+
+Add a restore callback that clears port->setup before the normal resume.
+The console port is left alone: it is in use until the jump.
+---
+diff -ruN a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+--- a/drivers/tty/serial/qcom_geni_serial.c	2026-12-04 06:14:08.795250893 +0100
++++ b/drivers/tty/serial/qcom_geni_serial.c	2026-12-04 07:32:52.905005827 +0100
+@@ -2170,10 +2170,38 @@
+ 	.set_rate = geni_se_set_perf_level,
+ };
+ 
++/*
++ * Hibernation restore: the serial engine lost its firmware/protocol and FIFO
++ * setup in the power cycle before the restore, but port->setup still says it
++ * is done, so startup() would skip qcom_geni_serial_port_setup() and the UART
++ * stays dead (e.g. Bluetooth HCI commands time out). Force the setup again;
++ * uart_resume_port() calls startup() for open ports, and closed ports get it
++ * on their next open.
++ */
++static int qcom_geni_serial_restore(struct device *dev)
++{
++	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
++
++	/*
++	 * Not for the console: it is in use right up to the jump (the boot
++	 * kernel prints through the same engine), and tearing down its setup
++	 * here would stall every console write.
++	 */
++	if (!uart_console(&port->uport))
++		port->setup = false;
++
++	return qcom_geni_serial_resume(dev);
++}
++
+ static const struct dev_pm_ops qcom_geni_serial_pm_ops = {
+ 	SET_RUNTIME_PM_OPS(qcom_geni_serial_runtime_suspend,
+ 			   qcom_geni_serial_runtime_resume, NULL)
+-	SYSTEM_SLEEP_PM_OPS(qcom_geni_serial_suspend, qcom_geni_serial_resume)
++	.suspend	= pm_sleep_ptr(qcom_geni_serial_suspend),
++	.resume		= pm_sleep_ptr(qcom_geni_serial_resume),
++	.freeze		= pm_sleep_ptr(qcom_geni_serial_suspend),
++	.thaw		= pm_sleep_ptr(qcom_geni_serial_resume),
++	.poweroff	= pm_sleep_ptr(qcom_geni_serial_suspend),
++	.restore	= pm_sleep_ptr(qcom_geni_serial_restore),
+ };
+ 
+ static void qcom_geni_serial_sys_shutdown(struct platform_device *pdev)

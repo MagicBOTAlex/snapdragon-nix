@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <local@snapdragon-nix>
+Date: Thu, 3 Dec 2026 04:01:00 +0100
+Subject: [PATCH] drm/msm/dp: publish eDP VRR capability from the EDID range
+
+The internal eDP panel (CSW MNE007QS3-A) reports a 30-120 Hz monitor
+range in its EDID and supports Adaptive-Sync, but the msm DP driver never
+attached the connector's vrr_capable property. KWin therefore reports
+the output as "Vrr: incapable"; only debugfs vrr_range (which parses the
+EDID) showed the range.
+
+Attach vrr_capable for eDP connectors and set it from
+display_info.monitor_range.  The bridge connector reads the EDID in the
+panel bridge's get_modes(), so wrap the connector helper funcs and
+publish the value during the probe, before userspace reads the immutable
+property.  This keeps the property truthful on the very first KWin scan
+instead of only after the first modeset.
+
+VRR_ENABLED is the generic CRTC property.  This patch does not start
+varying the vertical total; that is the low refresh work on top.
+---
+ drivers/gpu/drm/msm/dp/dp_drm.c     | 60 +++++++++++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/dp/dp_display.h |  9 +++++
+ 2 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_drm.c b/drivers/gpu/drm/msm/dp/dp_drm.c
+--- a/drivers/gpu/drm/msm/dp/dp_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_drm.c
+@@ -8,6 +8,7 @@
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_bridge.h>
+ #include <drm/drm_bridge_connector.h>
++#include <drm/drm_connector.h>
+ #include <drm/drm_crtc.h>
+ 
+ #include "msm_drv.h"
+@@ -15,6 +16,41 @@
+ #include "dp_audio.h"
+ #include "dp_drm.h"
+ 
++/* EDID range limits say the sink accepts a continuous refresh range. */
++static bool msm_dp_connector_vrr_capable(struct drm_connector *connector)
++{
++	const struct drm_monitor_range_info *range =
++		&connector->display_info.monitor_range;
++
++	return range->min_vfreq && range->max_vfreq &&
++	       range->max_vfreq > range->min_vfreq;
++}
++
++/*
++ * eDP get_modes() wrapper. The bridge connector calls the panel bridge, which
++ * reads the EDID and fills display_info (including monitor_range). Only after
++ * that can VRR capability be published, so do it here, before userspace reads
++ * the immutable vrr_capable property.
++ */
++static int msm_edp_connector_get_modes(struct drm_connector *connector)
++{
++	struct msm_dp *dp = container_of(connector->helper_private, struct msm_dp,
++					 vrr_helper);
++	bool capable = msm_dp_connector_vrr_capable(connector);
++	int n = 0;
++
++	if (dp->vrr_orig_helper && dp->vrr_orig_helper->get_modes)
++		n = dp->vrr_orig_helper->get_modes(connector);
++
++	drm_connector_set_vrr_capable_property(connector, capable);
++	DRM_INFO("[eDP] %s: vrr_capable=%d, EDID range %u-%u Hz\n",
++		 connector->name, capable,
++		 connector->display_info.monitor_range.min_vfreq,
++		 connector->display_info.monitor_range.max_vfreq);
++
++	return n;
++}
++
+ /**
+  * msm_dp_bridge_get_modes - callback to add drm modes via drm_mode_probed_add()
+  * @bridge: Poiner to drm bridge
+@@ -380,8 +416,30 @@
+ 	if (IS_ERR(connector))
+ 		return connector;
+ 
+-	if (!msm_dp_display->is_edp)
++	if (!msm_dp_display->is_edp) {
+ 		drm_connector_attach_dp_subconnector_property(connector);
++	} else {
++		int rc;
++
++		rc = drm_connector_attach_vrr_capable_property(connector);
++		if (rc) {
++			DRM_ERROR("failed to attach vrr_capable property: %d\n", rc);
++			return ERR_PTR(rc);
++		}
++
++		/*
++		 * The panel bridge's get_modes() is the only place where the
++		 * eDP EDID (and thus monitor_range) is read, so wrap it to
++		 * publish vrr_capable.
++		 */
++		msm_dp_display->vrr_orig_helper = connector->helper_private;
++		if (connector->helper_private) {
++			msm_dp_display->vrr_helper = *connector->helper_private;
++			msm_dp_display->vrr_helper.get_modes =
++				msm_edp_connector_get_modes;
++			connector->helper_private = &msm_dp_display->vrr_helper;
++		}
++	}
+ 
+ 	return connector;
+ }
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -6,6 +6,8 @@
+ #ifndef _DP_DISPLAY_H_
+ #define _DP_DISPLAY_H_
+ 
++#include <drm/drm_connector.h>
++
+ #include "dp_panel.h"
+ #include "disp/msm_disp_snapshot.h"
+ 
+@@ -24,6 +26,13 @@
+ 
+ 	struct msm_dp_audio *msm_dp_audio;
+ 	bool psr_supported;
++
++	/*
++	 * eDP only: wrapper around the drm_bridge_connector helper funcs so
++	 * get_modes() can publish the EDID monitor range as vrr_capable.
++	 */
++	struct drm_connector_helper_funcs vrr_helper;
++	const struct drm_connector_helper_funcs *vrr_orig_helper;
+ };
+ 
+ int msm_dp_display_get_modes(struct msm_dp *msm_dp_display);

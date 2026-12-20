@@ -1,0 +1,83 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] irqchip/gic-v3-its: pre-allocate msi-map device table pages at init
+
+With an indirect device table, level-2 pages are allocated on first use,
+at addresses that differ between the boot kernel of a hibernation restore
+and the restored kernel. An ITS that caches level-1 entries across the
+restore (here the one under the Gunyah hypervisor on X1P42100) then uses
+the boot kernel pages, and MSIs are lost after resume. Pre-allocate the
+pages for the msi-map ranges routed to the ITS at init, where allocation
+is deterministic. Also log every level-2 allocation.
+---
+diff -ruN a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
+--- a/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 10:33:18.738953139 +0100
++++ b/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 10:33:18.749445121 +0100
+@@ -3392,6 +3392,9 @@
+ 			gic_flush_dcache_to_poc(page_address(page), baser->psz);
+ 
+ 		table[idx] = cpu_to_le64(page_to_phys(page) | GITS_BASER_VALID);
++		pr_info("ITS: L2 table %u (type %llu, id %#x) at %pa\n", idx,
++			GITS_BASER_TYPE(baser->val), id,
++			&(phys_addr_t){ page_to_phys(page) });
+ 
+ 		/* Flush Lvl1 entry to PoC if hw doesn't support coherency */
+ 		if (!(baser->val & GITS_BASER_SHAREABILITY_MASK))
+@@ -3417,6 +3420,49 @@
+ 	return its_alloc_table_entry(its, baser, dev_id);
+ }
+ 
++/*
++ * Pre-allocate the level-2 device table pages for the device-ID ranges that
++ * DT msi-map properties route to this ITS, at ITS init. Otherwise they are
++ * allocated on first use, at addresses that differ between the boot kernel
++ * of a hibernation restore and the restored kernel; an ITS that caches the
++ * level-1 entries then walks into memory the restored kernel owns, and MSIs
++ * get lost. Allocated this early, the pages land at the same place in every
++ * boot. Only the first 1024 IDs of each range (root port and endpoints on
++ * the first buses).
++ */
++static void its_prealloc_msi_map_tables(struct its_node *its)
++{
++	struct device_node *its_np = to_of_node(its->fwnode_handle);
++	struct device_node *np;
++
++	if (!its_np)
++		return;
++
++	for_each_node_with_property(np, "msi-map") {
++		const __be32 *map;
++		int len, i;
++
++		map = of_get_property(np, "msi-map", &len);
++		if (!map)
++			continue;
++		len /= sizeof(__be32);
++		/* rid-base, phandle, msi-base (#msi-cells = 1), length */
++		for (i = 0; i + 4 <= len; i += 4) {
++			u32 base = be32_to_cpup(map + i + 2);
++			u32 n = min_t(u32, be32_to_cpup(map + i + 3), 1024);
++			struct device_node *t;
++			u32 id;
++
++			t = of_find_node_by_phandle(be32_to_cpup(map + i + 1));
++			of_node_put(t);
++			if (t != its_np)
++				continue;
++			for (id = base; id < base + n; id += 512)
++				its_alloc_device_table(its, id);
++		}
++	}
++}
++
+ static bool its_alloc_vpe_table(u32 vpe_id)
+ {
+ 	struct its_node *its;
+@@ -5370,6 +5416,8 @@
+ 	if (err)
+ 		goto out_free_tables;
+ 
++	its_prealloc_msi_map_tables(its);
++
+ 	baser = (virt_to_phys(its->cmd_base)	|
+ 		 GITS_CBASER_RaWaWb		|
+ 		 GITS_CBASER_InnerShareable	|

@@ -1,0 +1,316 @@
+{
+  "nodes": {
+    "arm-sysreg-xml": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1594056856,
+        "narHash": "sha256-wpWMIdR4v4sGZ0FEn/j5+AzkpPFOF7lUKIFpVl5AMEE=",
+        "type": "tarball",
+        "url": "https://developer.arm.com/-/media/developer/products/architecture/armv8-a-architecture/2020-06/SysReg_xml_v86A-2020-06.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://developer.arm.com/-/media/developer/products/architecture/armv8-a-architecture/2020-06/SysReg_xml_v86A-2020-06.tar.gz"
+      }
+    },
+    "flake-parts": {
+      "inputs": {
+        "nixpkgs-lib": "nixpkgs-lib"
+      },
+      "locked": {
+        "lastModified": 1796169493,
+        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_2": {
+      "inputs": {
+        "nixpkgs-lib": [
+          "x1p42100-nixos",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1788450739,
+        "narHash": "sha256-glZLQlzIn1fXH6PazR2iUmTo7kzzyYSshrWhLS9TqCU=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "31729ca8cbdb4fa927b34e5f4353e6a83f39e993",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_3": {
+      "inputs": {
+        "nixpkgs-lib": "nixpkgs-lib_2"
+      },
+      "locked": {
+        "lastModified": 1769996383,
+        "narHash": "sha256-AnYjnFWgS49RlqX7LrC4uA+sCCDBj0Ry/WOJ5XWAsa0=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "57928607ea566b5db3ad13af0e57e921e6b12381",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "import-tree": {
+      "locked": {
+        "lastModified": 1788467110,
+        "narHash": "sha256-ljEMTXP/rH0tOvDzc9gzwww6KcHRPRnEHzd9lK48V7s=",
+        "owner": "vic",
+        "repo": "import-tree",
+        "rev": "eb1b52eaecc57f7c136d07ae8a93e724dfecac46",
+        "type": "github"
+      },
+      "original": {
+        "owner": "vic",
+        "repo": "import-tree",
+        "type": "github"
+      }
+    },
+    "import-tree_2": {
+      "locked": {
+        "lastModified": 1788467110,
+        "narHash": "sha256-ljEMTXP/rH0tOvDzc9gzwww6KcHRPRnEHzd9lK48V7s=",
+        "owner": "denful",
+        "repo": "import-tree",
+        "rev": "eb1b52eaecc57f7c136d07ae8a93e724dfecac46",
+        "type": "github"
+      },
+      "original": {
+        "owner": "denful",
+        "repo": "import-tree",
+        "type": "github"
+      }
+    },
+    "import-tree_3": {
+      "locked": {
+        "lastModified": 1771045967,
+        "narHash": "sha256-oYO4poyw0Sb/db2PigqugMlDwsvwLg6CSpFrMUWxA3Q=",
+        "owner": "vic",
+        "repo": "import-tree",
+        "rev": "c968d3b54d12cf5d9c13f16f7c545a06c9d1fde6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "vic",
+        "repo": "import-tree",
+        "type": "github"
+      }
+    },
+    "linux-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796029640,
+        "narHash": "sha256-8qbQKy854WrVcbHcg9hInPLf+scqaRV77xXhoyYDG+c=",
+        "owner": "jglathe",
+        "repo": "linux_ms_dev_kit",
+        "rev": "cc4450aa82ab3ea358b670f46bd245ff77376b97",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jglathe",
+        "ref": "refs/tags/jg/ubuntu-qcom-x1e-7.3.3-jg-5",
+        "repo": "linux_ms_dev_kit",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1789921291,
+        "narHash": "sha256-Ft/BRnIqw1MywFoXydKobjjWmDFgDdYtSpJliE8+yUw=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "44a91898084f46797b5fac650c7e8c9ac38c43d4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs-lib": {
+      "locked": {
+        "lastModified": 1795928076,
+        "narHash": "sha256-2/n+aJ69nHqhMh3//zNOzohEu5bI29vtIhtXQ6Cns3M=",
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "rev": "052e13f3a0d2defdd6ac5024c21fc127d1da09ee",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "type": "github"
+      }
+    },
+    "nixpkgs-lib_2": {
+      "locked": {
+        "lastModified": 1769909678,
+        "narHash": "sha256-cBEymOf4/o3FD5AZnzC3J9hLbiZ+QDT/KDuyHXVJOpM=",
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "rev": "72716169fe93074c333e8d0173151350670b824c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "type": "github"
+      }
+    },
+    "qebspil-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1761409141,
+        "narHash": "sha256-kWUXzeYWNxGgmjt/p9yozrWc5ouUs0XXBRfiFMlu+QQ=",
+        "ref": "refs/tags/v1",
+        "rev": "8e4d9e676a3b3afe136cda9b953a2139ff1a32d0",
+        "revCount": 8,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/stephan-gh/qebspil"
+      },
+      "original": {
+        "ref": "refs/tags/v1",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/stephan-gh/qebspil"
+      }
+    },
+    "root": {
+      "inputs": {
+        "flake-parts": "flake-parts",
+        "import-tree": "import-tree",
+        "nixpkgs": [
+          "x1p42100-nixos",
+          "nixpkgs"
+        ],
+        "x1p42100-nixos": "x1p42100-nixos"
+      }
+    },
+    "slbounce-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1753025558,
+        "narHash": "sha256-X1lGJ+OYNcPORq3qqf1TLcuYa82sHAecXkUyiarnEp4=",
+        "ref": "refs/tags/v5",
+        "rev": "f68021d9b425717c48734a91607e52dfea46101e",
+        "revCount": 67,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/TravMurav/slbounce"
+      },
+      "original": {
+        "ref": "refs/tags/v5",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/TravMurav/slbounce"
+      }
+    },
+    "slim5x-firmware": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1767796667,
+        "narHash": "sha256-x5Y75WCzl3JfdrL4pPw1xgzY/z/qK+DFfrMo1bh8Eh4=",
+        "owner": "Tokor0",
+        "repo": "linux-firmware-x1p42100-lenovo-ideapad-slim5x",
+        "rev": "bccb601c19bb2e4e3320a9666114c039836c4b9c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Tokor0",
+        "repo": "linux-firmware-x1p42100-lenovo-ideapad-slim5x",
+        "type": "github"
+      }
+    },
+    "systemd-boot-installer": {
+      "inputs": {
+        "flake-parts": "flake-parts_3",
+        "import-tree": "import-tree_3",
+        "nixpkgs": [
+          "x1p42100-nixos",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1776631016,
+        "narHash": "sha256-wKOLUFhOvuNfG/FHi5oFqAXHwto7z2zXslPajAX9aAA=",
+        "owner": "Tokor0",
+        "repo": "nixos-systemd-boot-installer",
+        "rev": "60919c54a74b8094341ecb0179a17cb08204ccd9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Tokor0",
+        "repo": "nixos-systemd-boot-installer",
+        "type": "github"
+      }
+    },
+    "x1e-sleep-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791629818,
+        "narHash": "sha256-lCqI2chXKOtX3RlMzlihP/XhvZodbk8hT2GnbesnMGM=",
+        "owner": "justririll",
+        "repo": "x1e-sleep",
+        "rev": "4e84b60eb073e76f8f7190a168c90c0d869b1326",
+        "type": "github"
+      },
+      "original": {
+        "owner": "justririll",
+        "repo": "x1e-sleep",
+        "rev": "4e84b60eb073e76f8f7190a168c90c0d869b1326",
+        "type": "github"
+      }
+    },
+    "x1p42100-nixos": {
+      "inputs": {
+        "arm-sysreg-xml": "arm-sysreg-xml",
+        "flake-parts": "flake-parts_2",
+        "import-tree": "import-tree_2",
+        "linux-src": "linux-src",
+        "nixpkgs": "nixpkgs",
+        "qebspil-src": "qebspil-src",
+        "slbounce-src": "slbounce-src",
+        "slim5x-firmware": "slim5x-firmware",
+        "systemd-boot-installer": "systemd-boot-installer",
+        "x1e-sleep-src": "x1e-sleep-src"
+      },
+      "locked": {
+        "lastModified": 1796201248,
+        "narHash": "sha256-HUuIAhtPEIqFhoY2XzbM6mf/rXqlvS3mAYq7Bo1xKf8=",
+        "owner": "Tokor0",
+        "repo": "x1p42100-nixos",
+        "rev": "772c0eae6da14e5b86d263c2bd4a63249b4cb322",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Tokor0",
+        "repo": "x1p42100-nixos",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

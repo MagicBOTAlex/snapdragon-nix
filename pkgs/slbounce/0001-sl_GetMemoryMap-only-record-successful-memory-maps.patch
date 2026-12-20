@@ -1,0 +1,21 @@
+From: snapdragon-nix <noreply@localhost>
+Subject: [PATCH] bounce: only record successful memory maps
+
+sl_GetMemoryMap() stored *MemoryMapSize even when the real call failed
+with EFI_BUFFER_TOO_SMALL (the usual "probe the size" first call), so a
+large size could be paired with a small or NULL buffer. The cache sweep
+in sl_ExitBootServices() then walks off the end of the buffer. Reported
+on X1P42100 (Surface Pro 12) in TravMurav/slbounce#13.
+
+--- a/src/bounce_main.c
++++ b/src/bounce_main.c
+@@ -82,6 +82,9 @@ EFI_STATUS sl_GetMemoryMap(UINTN *MemoryMapSize, EFI_MEMORY_DESCRIPTOR *MemoryMa
+ 	EFI_STATUS status = uefi_call_wrapper(real_GetMemoryMap, 5,
+ 			MemoryMapSize, MemoryMap, MapKey, DescriptorSize, DescriptorVersion);
+ 
++	if (EFI_ERROR(status) || !MemoryMap || !MemoryMapSize || !DescriptorSize)
++		return status;
++
+ 	if (MemoryMapSize)
+ 		LastMemoryMapSize = *MemoryMapSize;
+ 	if (DescriptorSize)

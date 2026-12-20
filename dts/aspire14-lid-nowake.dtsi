@@ -1,0 +1,7 @@
+// The lid hall switch chatters and wakes the SoC every few seconds, so s2idle
+// never stays asleep. Keep it as an input switch (userspace still sees SW_LID)
+// but stop it from being a wake source; the PMIC power key remains one.
+&{/gpio-keys/switch-lid} {
+	/delete-property/ wakeup-source;
+	/delete-property/ wakeup-event-action;
+};

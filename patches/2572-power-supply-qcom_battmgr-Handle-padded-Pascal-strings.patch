@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Thu, 3 Dec 2026 01:00:00 +0100
+Subject: [PATCH 2572/2572] power: supply: qcom_battmgr: Handle padded
+ Pascal-style strings
+
+The battery firmware on the Acer Aspire 14 AI (X1P42100) returns the
+model number as a Pascal-style string whose length byte is followed by
+the string and then by padding: "\x07AP22ABN~~~~~~~~~~~~~". The
+Pascal-string check only accepts a length byte that equals the length of
+the rest of the buffer, so the buffer is copied verbatim, length byte
+included, and model_name reads "\aAP22ABN~~~~~~~~~~~~~".
+
+The control character also ends up in POWER_SUPPLY_MODEL_NAME of every
+uevent. systemd-udevd (v259+) refuses properties with control characters
+and drops the whole event ("sd-device: Refusing invalid property"), so
+the battery never gets a udev database entry, udev rules and hwdb
+matches (upower's CHARGE_LIMIT) never apply, and userspace never sees
+its change events.
+
+Also treat the buffer as a Pascal string when the first byte is not
+printable and is shorter than the rest of the buffer, and drop the
+padding.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -5,6 +5,7 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ #include <linux/auxiliary_bus.h>
++#include <linux/ctype.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -1254,10 +1255,17 @@
+ 
+ static void qcom_battmgr_sc8280xp_strcpy(char *dest, const char *src)
+ {
+-	size_t len = src[0];
++	size_t len = (u8)src[0];
++	size_t n = strnlen(src + 1, BATTMGR_STRING_LEN - 1);
+ 
+-	/* Some firmware versions return Pascal-style strings */
+-	if (len < BATTMGR_STRING_LEN && len == strnlen(src + 1, BATTMGR_STRING_LEN - 1)) {
++	/*
++	 * Some firmware versions return Pascal-style strings. Some of them pad
++	 * the string after the length byte, e.g. "\x07AP22ABN~~~~~~~~~~~~~" on
++	 * the Acer Aspire 14 AI. Copying that verbatim puts a control character
++	 * into MODEL_NAME, and udev then drops every uevent of the battery.
++	 */
++	if (len < BATTMGR_STRING_LEN &&
++	    (len == n || (len && !isprint(src[0]) && len < n))) {
+ 		memcpy(dest, src + 1, len);
+ 		dest[len] = '\0';
+ 	} else {
+-- 
+2.53.0
+

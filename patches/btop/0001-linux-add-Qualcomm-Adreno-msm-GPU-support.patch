@@ -1,0 +1,366 @@
+From d62ae5f0eae9938d0f86b37060e105689588b40f Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <botmain@localhost>
+Date: Wed, 2 Dec 2026 22:53:04 +0100
+Subject: [PATCH] linux: add Qualcomm Adreno (msm) GPU support
+
+Snapdragon laptops and boards with the upstream msm DRM driver had no GPU
+box. Add a "qualcomm" backend that needs no vendor library and no root:
+
+- name from the GPU's device tree compatible (qcom,adreno-<chip id>)
+- clock from devfreq cur_freq, 0 while the GPU is runtime suspended
+- temperature from the thermal zones bound to the GPU's devfreq cooling
+  device, falling back to zones with "gpu" in their type
+- utilization from drm-engine-gpu in DRM fdinfo, summed over all visible
+  msm clients (deduplicated by drm-client-id)
+- memory used from drm-resident-memory in DRM fdinfo (unified memory,
+  so there is no VRAM total)
+
+Configs saved with the previous shown_gpus default also enable it.
+---
+ src/btop_config.cpp        |   4 +-
+ src/btop_menu.cpp          |   2 +-
+ src/linux/btop_collect.cpp | 264 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 267 insertions(+), 3 deletions(-)
+
+diff --git a/src/btop_config.cpp b/src/btop_config.cpp
+index c921177..db9928a 100644
+--- a/src/btop_config.cpp
++++ b/src/btop_config.cpp
+@@ -239,7 +239,7 @@ namespace Config {
+ 		{"rsmi_measure_pcie_speeds",
+ 								"#* Measure PCIe throughput on AMD cards, may impact performance on certain cards."},
+ 		{"gpu_mirror_graph",	"#* Horizontally mirror the GPU graph."},
+-		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple\""},
++		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple qualcomm\""},
+ 		{"custom_gpu_name0",	"#* Custom gpu0 model name, empty string to disable."},
+ 		{"custom_gpu_name1",	"#* Custom gpu1 model name, empty string to disable."},
+ 		{"custom_gpu_name2",	"#* Custom gpu2 model name, empty string to disable."},
+@@ -288,7 +288,7 @@ namespace Config {
+ 		{"custom_gpu_name4", ""},
+ 		{"custom_gpu_name5", ""},
+ 		{"show_gpu_info", "Auto"},
+-		{"shown_gpus", "nvidia amd intel apple"}
++		{"shown_gpus", "nvidia amd intel apple qualcomm"}
+ 	#endif
+ 	};
+ 	std::unordered_map<std::string_view, string> stringsTmp;
+diff --git a/src/btop_menu.cpp b/src/btop_menu.cpp
+index d1abcf0..795ed50 100644
+--- a/src/btop_menu.cpp
++++ b/src/btop_menu.cpp
+@@ -600,7 +600,7 @@ namespace Menu {
+ 				"",
+ 				"Available values are",
+ 				"\"nvidia\", \"amd\", \"intel\",",
+-				"and \"apple\".",
++				"\"apple\" and \"qualcomm\".",
+ 				"Separate values with whitespace.",
+ 				"",
+ 				"A restart is required to apply changes."},
+diff --git a/src/linux/btop_collect.cpp b/src/linux/btop_collect.cpp
+index 64eaffe..45e233b 100644
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -17,7 +17,9 @@ tab-size = 4
+ */
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <charconv>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include <filesystem>
+@@ -294,6 +296,15 @@ namespace Gpu {
+ 		template <bool is_init> bool collect(gpu_info* gpus_slice);
+ 		uint32_t device_count = 0;
+ 	}
++
++	//? Qualcomm Adreno (msm DRM driver) data collection
++	namespace Msm {
++		bool initialized = false;
++		bool init();
++		bool shutdown();
++		template <bool is_init> bool collect(gpu_info* gpus_slice);
++		uint32_t device_count = 0;
++	}
+ }
+ 
+ #endif // GPU_SUPPORT
+@@ -381,6 +392,11 @@ namespace Shared {
+ 			Gpu::Intel::init();
+ 		}
+ 
++		//? Configs saved before "qualcomm" existed still carry the old default list
++		if (shown_gpus.contains("qualcomm") or shown_gpus == "nvidia amd intel apple") {
++			Gpu::Msm::init();
++		}
++
+ 		if (not Gpu::gpu_names.empty()) {
+ 			for (auto const& [key, _] : Gpu::gpus[0].gpu_percent)
+ 				Cpu::available_fields.push_back(key);
+@@ -1997,6 +2013,253 @@ namespace Gpu {
+ 		}
+ 	}
+ 
++	//* Qualcomm Adreno GPUs driven by the upstream msm DRM driver (Snapdragon laptops and SBCs).
++	//* No vendor library exists, everything comes from files a normal user can read:
++	//*   clock:       devfreq cur_freq of the GPU device (0 while the GPU is runtime suspended)
++	//*   temperature: thermal zones bound to the GPU's devfreq cooling device,
++	//*                falling back to zones with "gpu" in their type
++	//*   utilization: drm-engine-gpu busy time from DRM fdinfo, summed over all visible msm clients
++	//*   memory:      drm-resident-memory from DRM fdinfo (the GPU shares system RAM, no VRAM total)
++	//* fdinfo is only readable for the user's own processes unless btop runs as root,
++	//* see Documentation/gpu/drm-usage-stats.rst in the kernel tree.
++	namespace Msm {
++		fs::path devfreq_path;
++		fs::path runtime_status_path;
++		vector<fs::path> temp_paths;
++		std::unordered_map<uint64_t, uint64_t> last_engine_ns; // drm-client-id -> drm-engine-gpu
++		std::chrono::steady_clock::time_point last_sample;
++
++		//? Name from the device tree compatible, e.g. "qcom,adreno-43030c00" or "qcom,adreno-630.2"
++		string chip_name(const string& compatible) {
++			const string prefix = "qcom,adreno-";
++			const auto start = compatible.find(prefix);
++			if (start == string::npos) return "Adreno GPU";
++			string id_str = compatible.substr(start + prefix.size());
++			id_str = id_str.substr(0, id_str.find('\0'));
++
++			//? Legacy "<model>.<patch>" form
++			if (const auto dot = id_str.find('.'); dot != string::npos)
++				return "Adreno " + id_str.substr(0, dot);
++
++			uint32_t chip_id = 0;
++			const auto [ptr, ec] = std::from_chars(id_str.data(), id_str.data() + id_str.size(), chip_id, 16);
++			if (ec != std::errc() or id_str.size() != 8) return "Adreno GPU";
++
++			//? Marketing names for chip ids that don't encode them, as used by Mesa's freedreno_devices.py
++			static const std::unordered_map<uint32_t, string> names = {
++				{0x43030b00, "Adreno 735"},
++				{0x43030c00, "Adreno X1-45"},
++				{0x43050a01, "Adreno 740"},
++				{0x43050c01, "Adreno X1-85"},
++				{0x43051401, "Adreno 750"},
++				{0x44010000, "Adreno 810"},
++				{0x44050000, "Adreno 830"},
++				{0x44050001, "Adreno 830"},
++				{0x44050a31, "Adreno 840"},
++				{0x44070031, "Adreno X2-85"},
++				{0x44070041, "Adreno X2-90"},
++			};
++			if (auto it = names.find(chip_id); it != names.end()) return it->second;
++
++			//? Older chip ids are <core>.<major>.<minor>.<patch>, e.g. 0x06030001 -> Adreno 630
++			const uint32_t core = chip_id >> 24, major = (chip_id >> 16) & 0xff, minor = (chip_id >> 8) & 0xff;
++			if (core < 10 and major < 10 and minor < 10)
++				return fmt::format("Adreno {}{}{}", core, major, minor);
++			return fmt::format("Adreno GPU ({:08x})", chip_id);
++		}
++
++		//? fdinfo values are separated from their keys by tabs
++		string_view strip(string_view str) {
++			const auto start = str.find_first_not_of(" \t");
++			if (start == string_view::npos) return {};
++			return str.substr(start, str.find_last_not_of(" \t") - start + 1);
++		}
++
++		//? "123", "123 KiB" or "123 MiB" -> bytes
++		uint64_t parse_size(string_view value) {
++			uint64_t size = 0;
++			const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), size);
++			if (ec != std::errc()) return 0;
++			const string_view unit = strip(string_view(ptr, value.data() + value.size() - ptr));
++			if (unit == "KiB") return size << 10;
++			if (unit == "MiB") return size << 20;
++			if (unit == "GiB") return size << 30;
++			return size;
++		}
++
++		//? Sum busy time and resident memory over every msm DRM client we are allowed to see.
++		//? A client (struct drm_file) can be shared between fds and processes, so count it once per drm-client-id.
++		void read_fdinfo(std::unordered_map<uint64_t, uint64_t>& engine_ns, uint64_t& mem_used) {
++			std::error_code ec;
++			for (const auto& proc : fs::directory_iterator("/proc", ec)) {
++				const string pid = proc.path().filename();
++				if (pid.empty() or not std::isdigit(static_cast<unsigned char>(pid[0]))) continue;
++				std::error_code fd_ec;
++				for (const auto& fd : fs::directory_iterator(proc.path() / "fd", fd_ec)) {
++					std::error_code link_ec;
++					const auto target = fs::read_symlink(fd.path(), link_ec);
++					if (link_ec or not target.string().starts_with("/dev/dri/")) continue;
++
++					std::ifstream fdinfo(proc.path() / "fdinfo" / fd.path().filename());
++					bool is_msm = false;
++					std::optional<uint64_t> client_id;
++					uint64_t engine = 0, resident = 0, total = 0;
++					bool has_resident = false;
++					for (string line; getline(fdinfo, line);) {
++						const auto colon = line.find(':');
++						if (colon == string::npos) continue;
++						const string_view key(line.data(), colon);
++						const string_view value = strip(string_view(line).substr(colon + 1));
++						uint64_t number = 0;
++						std::from_chars(value.data(), value.data() + value.size(), number);
++						if (key == "drm-driver") is_msm = (value == "msm");
++						else if (key == "drm-client-id") client_id = number;
++						else if (key == "drm-engine-gpu") engine = number;
++						else if (key == "drm-resident-memory") { resident = parse_size(value); has_resident = true; }
++						else if (key == "drm-total-memory") total = parse_size(value);
++					}
++					if (not is_msm or not client_id or engine_ns.contains(*client_id)) continue;
++					engine_ns[*client_id] = engine;
++					mem_used += has_resident ? resident : total;
++				}
++			}
++		}
++
++		bool init() {
++			if (initialized) return false;
++
++			std::error_code ec;
++			string name;
++			for (const auto& entry : fs::directory_iterator("/sys/class/devfreq", ec)) {
++				const string compatible = readfile(entry.path() / "device/of_node/compatible");
++				if (compatible.find("qcom,adreno") == string::npos) continue;
++				devfreq_path = entry.path();
++				runtime_status_path = entry.path() / "device/power/runtime_status";
++				name = chip_name(compatible);
++				break;
++			}
++			if (devfreq_path.empty()) {
++				Logger::debug("No Adreno devfreq device found, Qualcomm GPUs will not be detected");
++				return false;
++			}
++
++			//? Thermal zones that throttle the GPU through its devfreq cooling device
++			const string cdev_type = "devfreq-" + devfreq_path.filename().string();
++			string cdev_name;
++			for (const auto& cdev : fs::directory_iterator("/sys/class/thermal", ec)) {
++				const string entry_name = cdev.path().filename();
++				if (entry_name.starts_with("cooling_device") and readfile(cdev.path() / "type") == cdev_type) {
++					cdev_name = entry_name;
++					break;
++				}
++			}
++			for (const auto& zone : fs::directory_iterator("/sys/class/thermal", ec)) {
++				if (not zone.path().filename().string().starts_with("thermal_zone")) continue;
++				bool bound = false;
++				if (not cdev_name.empty()) {
++					std::error_code zone_ec;
++					for (const auto& link : fs::directory_iterator(zone.path(), zone_ec)) {
++						const string link_name = link.path().filename();
++						if (not link_name.starts_with("cdev") or link_name.find('_') != string::npos) continue;
++						std::error_code link_ec;
++						if (fs::read_symlink(link.path(), link_ec).filename() == cdev_name) { bound = true; break; }
++					}
++				}
++				if (bound) temp_paths.push_back(zone.path() / "temp");
++			}
++			if (temp_paths.empty()) {
++				for (const auto& zone : fs::directory_iterator("/sys/class/thermal", ec)) {
++					if (zone.path().filename().string().starts_with("thermal_zone")
++						and readfile(zone.path() / "type").find("gpu") != string::npos)
++						temp_paths.push_back(zone.path() / "temp");
++				}
++			}
++
++			device_count = 1;
++			const auto offset = Nvml::device_count + Rsmi::device_count + Intel::device_count;
++			gpus.resize(offset + device_count);
++			gpu_names.resize(offset + device_count);
++			gpu_names[offset] = name;
++
++			initialized = true;
++			Msm::collect<1>(gpus.data() + offset);
++
++			return true;
++		}
++
++		bool shutdown() {
++			if (!initialized) return false;
++			last_engine_ns.clear();
++			initialized = false;
++			return true;
++		}
++
++		template <bool is_init> bool collect(gpu_info* gpus_slice) {
++			if (!initialized) return false;
++
++			if constexpr(is_init) {
++				gpus_slice->supported_functions = {
++					.gpu_utilization = true,
++					.mem_utilization = false,
++					.gpu_clock = true,
++					.mem_clock = false,
++					.pwr_usage = false,
++					.pwr_state = false,
++					.temp_info = not temp_paths.empty(),
++					.mem_total = false,
++					.mem_used = true,
++					.pcie_txrx = false,
++					.encoder_utilization = false,
++					.decoder_utilization = false
++				};
++			}
++
++			//? Clock speed, devfreq keeps reporting the last OPP while the GPU is powered off
++			const bool suspended = readfile(runtime_status_path).starts_with("suspended");
++			uint64_t freq = 0;
++			const string cur_freq = readfile(devfreq_path / "cur_freq", "0");
++			std::from_chars(cur_freq.data(), cur_freq.data() + cur_freq.size(), freq);
++			gpus_slice->gpu_clock_speed = suspended ? 0 : static_cast<unsigned int>(freq / 1'000'000);
++
++			//? Temperature, hottest GPU sensor
++			if (gpus_slice->supported_functions.temp_info) {
++				long long temp = 0;
++				for (const auto& path : temp_paths) {
++					long long zone_temp = 0;
++					const string value = readfile(path, "0");
++					std::from_chars(value.data(), value.data() + value.size(), zone_temp);
++					temp = std::max(temp, zone_temp / 1000);
++				}
++				gpus_slice->temp.push_back(temp);
++			}
++
++			//? Utilization and memory from DRM fdinfo
++			std::unordered_map<uint64_t, uint64_t> engine_ns;
++			uint64_t mem_used = 0;
++			read_fdinfo(engine_ns, mem_used);
++			const auto now = std::chrono::steady_clock::now();
++
++			long long util = 0;
++			if constexpr(not is_init) {
++				uint64_t busy_ns = 0;
++				for (const auto& [client_id, ns] : engine_ns) {
++					if (auto it = last_engine_ns.find(client_id); it != last_engine_ns.end() and ns >= it->second)
++						busy_ns += ns - it->second;
++				}
++				const auto elapsed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_sample).count();
++				if (elapsed_ns > 0)
++					util = clamp(static_cast<long long>(round(static_cast<double>(busy_ns) * 100.0 / static_cast<double>(elapsed_ns))), 0ll, 100ll);
++			}
++			last_engine_ns = std::move(engine_ns);
++			last_sample = now;
++
++			gpus_slice->gpu_percent.at("gpu-totals").push_back(util);
++			gpus_slice->mem_used = static_cast<long long>(mem_used);
++
++			return true;
++		}
++	}
++
+ 	//? Collect data from GPU-specific libraries
+ 	auto collect(bool no_update) -> vector<gpu_info>& {
+ 		if (Runner::stopping or (no_update and not gpus.empty())) return gpus;
+@@ -2007,6 +2270,7 @@ namespace Gpu {
+ 		Nvml::collect<0>(gpus.data()); // raw pointer to vector data, size == Nvml::device_count
+ 		Rsmi::collect<0>(gpus.data() + Nvml::device_count); // size = Rsmi::device_count
+ 		Intel::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count); // size = Intel::device_count
++		Msm::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Intel::device_count); // size = Msm::device_count
+ 
+ 		//* Calculate average usage
+ 		long long avg = 0;
+-- 
+2.56.0
+

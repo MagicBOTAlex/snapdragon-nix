@@ -1,0 +1,52 @@
+From 6a9e4f2c1d7b0a3e5f8c2d4b6a8e0c2f4d6b8a0c Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <local@snapdragon-nix>
+Date: Thu, 3 Dec 2026 03:40:00 +0100
+Subject: [PATCH] pinctrl: qcom: msm: bound-check the group selector
+
+Reading /sys/kernel/debug/pinctrl/*/pinmux-pins crashed the kernel in
+msm_get_group_name() with a level 1 translation fault. The function
+indexes soc->groups[] with the group selector recorded in the pin's mux
+setting, and an out-of-range selector walks off the array:
+
+  <msm_get_group_name+0x30>  ldr x0, [x0, x1]   ; x1 = group * 0x48
+
+The function name printed just before it comes from
+pinmux_generic_get_function_name(), a radix-tree lookup that returns NULL
+for an unknown selector; the group name callback has no such guard, so a
+stale or otherwise invalid mux setting is enough to take the kernel down
+from debugfs.
+
+Return NULL for an out-of-range group in msm_get_group_name() and -EINVAL
+in msm_get_group_pins(), matching the generic callbacks. pinmux-pins then
+prints "(null)" instead of oopsing and the rest of the state stays
+readable.
+---
+ drivers/pinctrl/qcom/pinctrl-msm.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-msm.c b/drivers/pinctrl/qcom/pinctrl-msm.c
+index 27f06bb..5ba5923 100644
+--- a/drivers/pinctrl/qcom/pinctrl-msm.c
++++ b/drivers/pinctrl/qcom/pinctrl-msm.c
+@@ -135,6 +135,9 @@ static const char *msm_get_group_name(struct pinctrl_dev *pctldev,
+ {
+ 	struct msm_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
+ 
++	if (group >= pctrl->soc->ngroups)
++		return NULL;
++
+ 	return pctrl->soc->groups[group].grp.name;
+ }
+ 
+@@ -145,6 +148,9 @@ static int msm_get_group_pins(struct pinctrl_dev *pctldev,
+ {
+ 	struct msm_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
+ 
++	if (group >= pctrl->soc->ngroups)
++		return -EINVAL;
++
+ 	*pins = pctrl->soc->groups[group].grp.pins;
+ 	*num_pins = pctrl->soc->groups[group].grp.npins;
+ 	return 0;
+-- 
+2.56.0

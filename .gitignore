@@ -1,0 +1,10 @@
+result
+result-*
+.direnv
+firmware-backup/
+scratchpad/
+*.qcacld
+# ESP sketches: local secrets and build output
+lab/firmware/*/secrets.h
+lab/firmware/*/build*/
+.arduino/

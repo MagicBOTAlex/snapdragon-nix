@@ -1,0 +1,38 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] PM: hibernate: flush the disk cache after writing the image
+
+swap_writer_finish() writes the image signature with REQ_SYNC only and
+nothing in the hibernation path issues a cache flush. The data reaches
+stable storage only when the disk driver's shutdown runs during
+power_down(). On X1P42100 the power-off path can reset the SoC before the
+NVMe shutdown, and the signature (the last write) is lost: the next boot
+reports "PM: Image not found (code -22)" although "Image saving done" was
+printed.
+
+Flush the resume device after marking the swap header.
+---
+diff -ruN a/kernel/power/swap.c b/kernel/power/swap.c
+--- a/kernel/power/swap.c	2026-12-04 14:37:11.707080292 +0100
++++ b/kernel/power/swap.c	2026-12-04 14:37:11.716437104 +0100
+@@ -488,6 +488,21 @@
+ 		error = mark_swapfiles(handle, flags);
+ 		pr_cont("|\n");
+ 		flush_swap_writer(handle);
++		/*
++		 * The image and the signature may still sit in the disk's
++		 * volatile write cache. Nothing else flushes it before
++		 * power_down(); if the power-off path resets the machine
++		 * before the disk driver's shutdown runs, the signature is
++		 * lost and the next boot finds no image.
++		 */
++		if (!error) {
++			int ferr = blkdev_issue_flush(file_bdev(hib_resume_bdev_file));
++
++			if (ferr)
++				pr_err("Flushing the image to disk failed: %d\n", ferr);
++			else
++				pr_info("Image flushed to disk\n");
++		}
+ 	}
+ 
+ 	if (error)

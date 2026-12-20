@@ -1,0 +1,6 @@
+// pstore never captured anything with ecc-size = <16> (7 "uncorrectable error
+// in header" per boot). Drop the ECC so a panic record can actually be read;
+// used only by the hibernate diagnostics variant.
+&{/reserved-memory/ramoops@900000000} {
+	/delete-property/ ecc-size;
+};

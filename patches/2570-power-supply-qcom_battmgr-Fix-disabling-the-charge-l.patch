@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Wed, 2 Dec 2026 23:50:15 +0100
+Subject: [PATCH 2570/2571] power: supply: qcom_battmgr: Fix disabling the
+ charge limit and report errors
+
+The charge control thresholds always program the firmware charge limit
+(BATTMGR_CHG_CTRL_LIMIT_EN) with enable=1, so there is no way to turn it
+off again. Userspace disables a limit by writing a start threshold of 0
+and an end threshold of 100 (upower, KDE PowerDevil). The driver clamps
+the 0 to 50 and keeps the limit enabled with a target of 100 and a delta
+of 50, so the battery is only recharged once it drops below 50%.
+
+Treat an end threshold of 100 as "no limit" and send enable=0 for it,
+and treat a start threshold of 0 as "no explicit start threshold", using
+the default delta. Report 0/100 while no limit is set instead of 0/0.
+
+Both setters also always returned 0, and the response handler ignored
+the result word of the reply, so a request the firmware rejected (or a
+timeout) was silently dropped while sysfs kept showing the old value.
+Propagate the request status and turn a non-zero firmware result into
+-EIO. Hold the lock across the read-modify-write of the cached
+thresholds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 105 ++++++++++++++++++----------
+ 1 file changed, 67 insertions(+), 38 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 7716eb9..702b893 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -233,6 +233,7 @@ struct qcom_battmgr_message {
+ 		} status;
+ 		__le32 time;
+ 		__le32 notification;
++		__le32 result;
+ 	};
+ };
+ 
+@@ -659,73 +660,96 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
+ 	return 0;
+ }
+ 
++/*
++ * Program the firmware charge limit for a start/end threshold pair.
++ *
++ * An end threshold of 100 means no limit and turns charge control off, so
++ * the battery is charged to full again. A start threshold of 0 means no
++ * explicit start threshold; the default hysteresis (DELTA_SOC) is used.
++ *
++ * Must be called with battmgr->lock held.
++ */
+ static int qcom_battmgr_set_charge_control(struct qcom_battmgr *battmgr,
+-					   u32 target_soc, u32 delta_soc)
++					   unsigned int start_soc,
++					   unsigned int end_soc)
+ {
+ 	struct qcom_battmgr_charge_ctrl_request request = {
+ 		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+ 		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+ 		.hdr.opcode = cpu_to_le32(BATTMGR_CHG_CTRL_LIMIT_EN),
+-		.enable = cpu_to_le32(1),
+-		.target_soc = cpu_to_le32(target_soc),
+-		.delta_soc = cpu_to_le32(delta_soc),
++		.enable = cpu_to_le32(0),
++		.target_soc = cpu_to_le32(CHARGE_CTRL_END_THR_MAX),
++		.delta_soc = cpu_to_le32(CHARGE_CTRL_DELTA_SOC),
+ 	};
++	int ret;
+ 
+-	return qcom_battmgr_request(battmgr, &request, sizeof(request));
++	if (end_soc < CHARGE_CTRL_END_THR_MAX) {
++		request.enable = cpu_to_le32(1);
++		request.target_soc = cpu_to_le32(end_soc);
++		if (start_soc)
++			request.delta_soc = cpu_to_le32(end_soc - start_soc);
++	}
++
++	ret = qcom_battmgr_request(battmgr, &request, sizeof(request));
++	if (ret)
++		return ret;
++
++	battmgr->info.charge_ctrl_start = start_soc;
++	battmgr->info.charge_ctrl_end = end_soc;
++
++	return 0;
+ }
+ 
+ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr, int start_soc)
+ {
+-	u32 target_soc, delta_soc;
++	unsigned int end_soc;
+ 	int ret;
+ 
+-	start_soc = clamp(start_soc, CHARGE_CTRL_START_THR_MIN, CHARGE_CTRL_START_THR_MAX);
++	mutex_lock(&battmgr->lock);
+ 
+-	/*
+-	 * If the new start threshold is larger than the old end threshold,
+-	 * move the end threshold one step (DELTA_SOC) after the new start
+-	 * threshold.
+-	 */
+-	if (start_soc > battmgr->info.charge_ctrl_end) {
+-		target_soc = start_soc + CHARGE_CTRL_DELTA_SOC;
+-		target_soc = min_t(u32, target_soc, CHARGE_CTRL_END_THR_MAX);
+-		delta_soc = target_soc - start_soc;
+-		delta_soc = min_t(u32, delta_soc, CHARGE_CTRL_DELTA_SOC);
+-	} else {
+-		target_soc =  battmgr->info.charge_ctrl_end;
+-		delta_soc = battmgr->info.charge_ctrl_end - start_soc;
++	end_soc = battmgr->info.charge_ctrl_end;
++	if (start_soc) {
++		start_soc = clamp(start_soc, CHARGE_CTRL_START_THR_MIN, CHARGE_CTRL_START_THR_MAX);
++
++		/*
++		 * If the new start threshold is not below the current end
++		 * threshold, move the end threshold one step (DELTA_SOC) after
++		 * the new start threshold.
++		 */
++		if (start_soc >= end_soc)
++			end_soc = min_t(unsigned int, start_soc + CHARGE_CTRL_DELTA_SOC,
++					CHARGE_CTRL_END_THR_MAX);
+ 	}
+ 
+-	mutex_lock(&battmgr->lock);
+-	ret = qcom_battmgr_set_charge_control(battmgr, target_soc, delta_soc);
++	ret = qcom_battmgr_set_charge_control(battmgr, start_soc, end_soc);
++
+ 	mutex_unlock(&battmgr->lock);
+-	if (!ret) {
+-		battmgr->info.charge_ctrl_start = start_soc;
+-		battmgr->info.charge_ctrl_end = target_soc;
+-	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, int end_soc)
+ {
+-	u32 delta_soc = CHARGE_CTRL_DELTA_SOC;
++	unsigned int start_soc;
+ 	int ret;
+ 
+ 	end_soc = clamp(end_soc, CHARGE_CTRL_END_THR_MIN, CHARGE_CTRL_END_THR_MAX);
+ 
+-	if (battmgr->info.charge_ctrl_start && end_soc > battmgr->info.charge_ctrl_start)
+-		delta_soc = end_soc - battmgr->info.charge_ctrl_start;
+-
+ 	mutex_lock(&battmgr->lock);
+-	ret = qcom_battmgr_set_charge_control(battmgr, end_soc, delta_soc);
++
++	/*
++	 * Drop the start threshold when the limit is turned off or when it no
++	 * longer fits below the new end threshold.
++	 */
++	start_soc = battmgr->info.charge_ctrl_start;
++	if (end_soc == CHARGE_CTRL_END_THR_MAX || start_soc >= end_soc)
++		start_soc = 0;
++
++	ret = qcom_battmgr_set_charge_control(battmgr, start_soc, end_soc);
++
+ 	mutex_unlock(&battmgr->lock);
+-	if (!ret) {
+-		battmgr->info.charge_ctrl_start = end_soc - delta_soc;
+-		battmgr->info.charge_ctrl_end = end_soc;
+-	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *battmgr)
+@@ -733,6 +757,10 @@ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *batt
+ 	int ret;
+ 	u8 en, end_soc, start_soc, delta_soc;
+ 
++	/* No limit until the firmware state says otherwise */
++	battmgr->info.charge_ctrl_start = 0;
++	battmgr->info.charge_ctrl_end = CHARGE_CTRL_END_THR_MAX;
++
+ 	ret = nvmem_cell_read_u8(battmgr->dev->parent, "charge_limit_en", &en);
+ 	if (!ret && en != 0) {
+ 		ret = nvmem_cell_read_u8(battmgr->dev->parent, "charge_limit_end", &end_soc);
+@@ -1354,7 +1382,8 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
+ 		battmgr->status.charge_time = le32_to_cpu(resp->time);
+ 		break;
+ 	case BATTMGR_CHG_CTRL_LIMIT_EN:
+-		battmgr->error = 0;
++		/* Non-zero result: the firmware rejected the request */
++		battmgr->error = le32_to_cpu(resp->result) ? -EIO : 0;
+ 		break;
+ 	default:
+ 		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
+-- 
+2.56.0
+

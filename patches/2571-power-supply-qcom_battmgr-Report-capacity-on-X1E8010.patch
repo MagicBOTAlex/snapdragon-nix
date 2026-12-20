@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Wed, 2 Dec 2026 23:50:15 +0100
+Subject: [PATCH 2571/2571] power: supply: qcom_battmgr: Report capacity on
+ X1E80100
+
+The X1E80100 battery property list lacks POWER_SUPPLY_PROP_CAPACITY,
+although it uses the same SC8280XP-style firmware messages, and the
+status handler already computes the percentage from the remaining and
+last full capacity for both variants. The SC8280XP list exposes it.
+
+Add it, so tools that read the capacity attribute directly (instead of
+deriving it from energy_now/energy_full like upower does) get a value.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 702b893..55b90c8 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -858,6 +858,7 @@ static const enum power_supply_property x1e80100_bat_props[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_CYCLE_COUNT,
+ 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+-- 
+2.56.0
+

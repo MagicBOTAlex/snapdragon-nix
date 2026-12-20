@@ -1,0 +1,42 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] ASoC: qcom: q6dsp-lpass-clocks: set drvdata before registering clocks
+
+When the ADSP restarts (remoteproc stop/start, PDR), the LPASS clock
+controller probes again while the clocks its consumers took from the
+previous instance are orphans. __clk_register() reparents and prepares them
+immediately, which calls clk_q6dsp_prepare() before probe has set drvdata:
+
+  Unable to handle kernel NULL pointer dereference at 0x350
+  pc : clk_q6dsp_prepare+0x28/0x50 [snd_q6dsp_common]
+  q6dsp_clock_dev_probe+0x120/0xb30
+
+Set drvdata before the first clock is registered. Seen on X1P42100 (Acer
+Aspire 14 AI) when restarting the ADSP around hibernation.
+---
+diff -ruN a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c	2026-12-04 04:19:07.444720715 +0100
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c	2026-12-04 04:19:07.455490669 +0100
+@@ -145,6 +145,14 @@
+ 	cc->desc = desc;
+ 	cc->dev = dev;
+ 	q6dsp_clks = desc->clks;
++	/*
++	 * Registering a clock can already prepare it: when the provider comes
++	 * back (ADSP restart, PDR), consumers' clocks from the previous instance
++	 * are orphans, and __clk_register() reparents and prepares them right
++	 * away. clk_q6dsp_prepare() looks cc up via drvdata, so it must be set
++	 * before the first registration, not after the loop.
++	 */
++	dev_set_drvdata(dev, cc);
+ 
+ 	for (i = 0; i < desc->num_clks; i++) {
+ 		unsigned int id = q6dsp_clks[i].clk_id;
+@@ -178,8 +186,6 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	dev_set_drvdata(dev, cc);
+-
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);

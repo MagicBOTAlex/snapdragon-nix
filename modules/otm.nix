@@ -1,0 +1,19 @@
+# Out-of-tree kernel modules for this platform.
+{ inputs, config, ... }:
+let
+  system = "aarch64-linux";
+  # native on the device, cross from an x86_64 builder (../build-pkgs.nix)
+  pkgs = import ../build-pkgs.nix { inherit inputs; };
+  kernel = config.flake.packages.${system}.kernel;
+
+  acerEc = pkgs.callPackage ../pkgs/acer-aspire-ai-ec { inherit kernel; };
+  hidKbd = pkgs.callPackage ../pkgs/hid-acer-aspire-kbd { inherit kernel; };
+  battmgr = pkgs.callPackage ../pkgs/qcom-battmgr { inherit kernel; };
+in
+{
+  flake.packages.${system} = {
+    acer-aspire-ai-ec = acerEc;
+    hid-acer-aspire-kbd = hidKbd;
+    qcom-battmgr = battmgr;
+  };
+}

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# S5 self-wake test: power the laptop off, wait until it is really down, then
+# watch for N seconds for a spontaneous boot. Prints time-to-wake from the
+# moment the host went unreachable.
+#   tools/aspire-s5-test [watch_seconds] [down_timeout]
+set -euo pipefail
+WATCH=${1:-300}; DOWNTO=${2:-90}
+UP() { ssh -o ConnectTimeout=3 -o BatchMode=yes botmain@192.168.50.84 true 2>/dev/null; }
+
+echo "powering off"
+ssh -o ConnectTimeout=6 botmain@192.168.50.84 'sudo systemctl poweroff' || true
+
+# 1) wait until it is actually down
+t0=$(date +%s); down=0
+while [ $(( $(date +%s) - t0 )) -lt "$DOWNTO" ]; do
+  if ! UP; then down=1; break; fi
+  sleep 2
+done
+if [ "$down" = 0 ]; then
+  echo "RESULT: never went down within ${DOWNTO}s (poweroff did not take)"; exit 1
+fi
+tdown=$(date +%s)
+echo "down at +$(( tdown - t0 ))s; watching ${WATCH}s"
+
+# 2) watch for a spontaneous boot
+while [ $(( $(date +%s) - tdown )) -lt "$WATCH" ]; do
+  if UP; then
+    echo "RESULT: SELF-WAKE after $(( $(date +%s) - tdown ))s"
+    exit 0
+  fi
+  sleep 5
+done
+echo "RESULT: stayed off for ${WATCH}s (good)"

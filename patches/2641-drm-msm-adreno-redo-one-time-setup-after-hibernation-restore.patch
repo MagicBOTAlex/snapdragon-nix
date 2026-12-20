@@ -1,0 +1,164 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] drm/msm/adreno: redo one-time GPU setup after a hibernation restore
+
+A hibernation power-cycles the SoC, but several pieces of GPU bring-up are
+done only once and remembered in driver state that is part of the image:
+
+- a6xx_zap_shader_init() keeps a static "loaded" flag. The zap shader is
+  gone after the power cycle; the first hw_init then leaves secure mode
+  without it.
+- a6xx_gmu_rpmh_init() (RSC sequencer uCode, PDC handshake) runs only at
+  GMU init. Without it the GMU does not boot after a restore:
+    GMU firmware initialization timed out
+    Unable to power off the GPU RSC
+    Unable to power on the GPU RSC
+  followed by SMMU context faults from the GMU.
+- gmu->status keeps GMU_STATUS_SECURE_INIT and GMU_STATUS_PDC_SLEEP.
+
+Add a .restore callback that forgets all of this, so the next GMU resume
+and hw_init do the full first-time sequence again. The gmu_pdc mappings
+are kept so a6xx_gmu_rpmh_init() can run more than once.
+---
+diff -ruN a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c	2026-12-04 15:42:56.316724904 +0100
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c	2026-12-04 15:42:56.333052268 +0100
+@@ -686,7 +686,9 @@
+ 	if (adreno_is_a8xx(adreno_gpu))
+ 		return;
+ 
+-	pdcptr = devm_platform_ioremap_resource_byname(pdev, "gmu_pdc");
++	if (!gmu->pdc)
++		gmu->pdc = devm_platform_ioremap_resource_byname(pdev, "gmu_pdc");
++	pdcptr = gmu->pdc;
+ 	if (IS_ERR(pdcptr))
+ 		return;
+ 
+@@ -701,7 +703,9 @@
+ 		pdc_address_offset = 0x30080;
+ 
+ 	if (!pdc_in_aop) {
+-		seqptr = devm_platform_ioremap_resource_byname(pdev, "gmu_pdc_seq");
++		if (!gmu->pdc_seq)
++			gmu->pdc_seq = devm_platform_ioremap_resource_byname(pdev, "gmu_pdc_seq");
++		seqptr = gmu->pdc_seq;
+ 		if (IS_ERR(seqptr))
+ 			return;
+ 	}
+@@ -1337,6 +1341,12 @@
+ 	if (ret)
+ 		goto rpm_put;
+ 
++	if (gmu->rpmh_reinit) {
++		gmu->rpmh_reinit = false;
++		a6xx_gmu_rpmh_init(gmu);
++		DRM_DEV_INFO(gmu->dev, "RSC/PDC setup redone after hibernation\n");
++	}
++
+ 	ret = a6xx_gmu_secure_init(a6xx_gpu);
+ 	if (ret)
+ 		goto disable_clk;
+diff -ruN a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h	2026-12-04 15:42:56.318021847 +0100
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h	2026-12-04 15:42:56.330261719 +0100
+@@ -115,6 +115,11 @@
+ 
+ 	bool initialized;
+ 	bool hung;
++	/* redo a6xx_gmu_rpmh_init() at the next resume (hibernation restore) */
++	bool rpmh_reinit;
++	/* mappings of gmu_pdc / gmu_pdc_seq, kept so rpmh_init can run again */
++	void __iomem *pdc;
++	void __iomem *pdc_seq;
+ 	bool legacy; /* a618 or a630 */
+ 
+ 	/* For power domain callback */
+diff -ruN a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-04 15:42:56.315354162 +0100
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-04 15:42:56.330061969 +0100
+@@ -1127,17 +1127,42 @@
+ 	return 0;
+ }
+ 
++static bool a6xx_zap_loaded;
++
++/*
++ * Hibernation restore: the SoC went through a power cycle, so everything
++ * that was set up once in hardware or in the secure world is gone while
++ * the driver still remembers it as done:
++ *  - the zap shader (without it the first hw_init resets the SoC),
++ *  - the GMU RSC/PDC sequencer setup (a6xx_gmu_rpmh_init),
++ *  - the one-time secure init and the GMU status bits.
++ * Forget all of it; the next GMU resume / hw_init redoes it.
++ */
++void a6xx_hibernation_restore(struct msm_gpu *gpu)
++{
++	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
++	struct a6xx_gpu *a6xx_gpu;
++
++	a6xx_zap_loaded = false;
++
++	if (adreno_gpu->info->family < ADRENO_6XX_GEN1)
++		return;
++
++	a6xx_gpu = to_a6xx_gpu(adreno_gpu);
++	a6xx_gpu->gmu.status = 0;
++	a6xx_gpu->gmu.rpmh_reinit = true;
++}
++
+ int a6xx_zap_shader_init(struct msm_gpu *gpu)
+ {
+-	static bool loaded;
+ 	int ret;
+ 
+-	if (loaded)
++	if (a6xx_zap_loaded)
+ 		return 0;
+ 
+ 	ret = adreno_zap_shader_load(gpu, GPU_PAS_ID);
+ 
+-	loaded = !ret;
++	a6xx_zap_loaded = !ret;
+ 	return ret;
+ }
+ 
+diff -ruN a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c	2026-12-04 15:42:56.319574546 +0100
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c	2026-12-04 15:42:56.330226822 +0100
+@@ -413,8 +413,26 @@
+ 	return pm_runtime_force_resume(dev);
+ }
+ 
++/* Hibernation restore: the SoC went through a power cycle. */
++static int adreno_system_restore(struct device *dev)
++{
++	struct msm_gpu *gpu = dev_to_gpu(dev);
++
++	if (gpu) {
++		a6xx_hibernation_restore(gpu);
++		dev_info(dev, "hibernation restore: GMU/zap one-time setup will be redone\n");
++	}
++
++	return adreno_system_resume(dev);
++}
++
+ static const struct dev_pm_ops adreno_pm_ops = {
+-	SYSTEM_SLEEP_PM_OPS(adreno_system_suspend, adreno_system_resume)
++	.suspend = pm_sleep_ptr(adreno_system_suspend),
++	.resume = pm_sleep_ptr(adreno_system_resume),
++	.freeze = pm_sleep_ptr(adreno_system_suspend),
++	.thaw = pm_sleep_ptr(adreno_system_resume),
++	.poweroff = pm_sleep_ptr(adreno_system_suspend),
++	.restore = pm_sleep_ptr(adreno_system_restore),
+ 	RUNTIME_PM_OPS(adreno_runtime_suspend, adreno_runtime_resume, NULL)
+ };
+ 
+diff -ruN a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2026-12-04 15:42:56.320942894 +0100
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2026-12-04 15:42:56.330181556 +0100
+@@ -767,4 +767,6 @@
+ 	readl_poll_timeout((gpu)->mmio + ((addr) << 2), val, cond, \
+ 		interval, timeout)
+ 
++void a6xx_hibernation_restore(struct msm_gpu *gpu);
++
+ #endif /* __ADRENO_GPU_H__ */

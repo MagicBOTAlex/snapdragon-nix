@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Grab one frame of the laptop screen from the host camera: aspire-cam [out.jpg]
+set -euo pipefail
+OUT=${1:-/tmp/aspire-cam.jpg}
+nix shell nixpkgs#ffmpeg -c ffmpeg -loglevel error -y -f v4l2 -input_format mjpeg -video_size 1280x720 \
+  -i "${CAM:-/dev/video0}" -vf "select=gte(n\,5)" -frames:v 1 -update 1 "$OUT"
+echo "$OUT"

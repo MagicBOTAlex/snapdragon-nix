@@ -1,0 +1,34 @@
+From 6f1c1fee0f96042145509e285783e26e5e0670f8 Mon Sep 17 00:00:00 2001
+From: botmain <botmain@localhost>
+Date: Wed, 2 Dec 2026 21:27:50 +0100
+Subject: [PATCH] arm64: dts: qcom: x1p42100-acer-aspire-14-ai: Enable Iris
+ video codec
+
+Enable the Iris video encoder/decoder on the Aspire 14 AI. The x1p42100
+(Purwa) Iris is handled by the qcom,x1p42100-iris compatible set in
+purwa.dtsi; point it at the Purwa build of the Windows VSS firmware,
+qcvss8380_pa.mbn, as the other Purwa laptops (Lenovo IdeaPad 5 2-in-1,
+IdeaPad Slim 3/5x) do.
+
+Not upstream; local BOTSnap patch.
+---
+ arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts b/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
+index 63c57bf..0ba4279 100644
+--- a/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
++++ b/arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
+@@ -16,6 +16,12 @@
+ 	firmware-name = "qcom/x1p42100/ACER/A14-11M/qcdxkmsucpurwa.mbn";
+ };
+ 
++&iris {
++	firmware-name = "qcom/x1p42100/ACER/A14-11M/qcvss8380_pa.mbn";
++
++	status = "okay";
++};
++
+ &remoteproc_adsp {
+ 	firmware-name = "qcom/x1p42100/ACER/A14-11M/qcadsp8380.mbn",
+ 			"qcom/x1p42100/ACER/A14-11M/adsp_dtbs.elf";

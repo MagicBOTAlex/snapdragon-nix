@@ -1,0 +1,88 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] irqchip/gic-v3-its: optional fixed region for the LPI tables
+
+Once a redistributor has EnableLPIs set, PROPBASER/PENDBASER cannot be
+changed. After a hibernation restore the GIC therefore keeps using the
+tables the boot kernel allocated, whose addresses vary from boot to boot
+(seen: 0x8843b0000, 0x8843c0000, 0x8843d0000 on X1P42100). When they differ
+from the restored kernel's, LPIs (MSIs) are lost and the GIC writes
+pending bits into memory the restored kernel owns.
+
+If DT provides a reserved-memory node compatible with
+"linux,gic-lpi-tables", put the property table and the per-CPU pending
+tables there at fixed offsets, so every kernel uses the same addresses.
+---
+diff -ruN a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
+--- a/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 10:42:49.816831121 +0100
++++ b/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 10:42:49.829925272 +0100
+@@ -2262,10 +2262,52 @@
+ 	gic_flush_dcache_to_poc(va, LPI_PROPBASE_SZ);
+ }
+ 
++/*
++ * Optional fixed home for the LPI property and pending tables: a DT
++ * reserved-memory node compatible with "linux,gic-lpi-tables". Once a
++ * redistributor has EnableLPIs set, its PROPBASER/PENDBASER cannot change.
++ * After a hibernation restore the tables the GIC uses are the ones the *boot*
++ * kernel allocated, at addresses that vary from boot to boot; the restored
++ * kernel's own tables are then ignored (MSIs lost) and the GIC writes pending
++ * bits into memory the restored kernel owns. With a fixed region every kernel
++ * puts the tables at the same place: property table first, then one pending
++ * table per CPU.
++ */
++static phys_addr_t its_fixed_lpi_tables(void)
++{
++	static phys_addr_t base = (phys_addr_t)-1;
++	struct device_node *np;
++	struct resource res;
++
++	if (base != (phys_addr_t)-1)
++		return base;
++	base = 0;
++	np = of_find_compatible_node(NULL, NULL, "linux,gic-lpi-tables");
++	if (!np)
++		return 0;
++	if (!of_address_to_resource(np, 0, &res) &&
++	    IS_ALIGNED(res.start, SZ_64K) &&
++	    resource_size(&res) >= LPI_PROPBASE_SZ +
++				   (u64)nr_cpu_ids * LPI_PENDBASE_SZ) {
++		base = res.start;
++		pr_info("GICv3: LPI tables in fixed region %pR\n", &res);
++	} else {
++		pr_warn("GICv3: unusable linux,gic-lpi-tables region, ignored\n");
++	}
++	of_node_put(np);
++	return base;
++}
++
+ static struct page *its_allocate_prop_table(gfp_t gfp_flags)
+ {
+ 	struct page *prop_page;
+ 
++	if (its_fixed_lpi_tables()) {
++		prop_page = phys_to_page(its_fixed_lpi_tables());
++		gic_reset_prop_table(page_address(prop_page));
++		return prop_page;
++	}
++
+ 	prop_page = its_alloc_pages(gfp_flags,
+ 				    get_order(LPI_PROPBASE_SZ));
+ 	if (!prop_page)
+@@ -3096,6 +3138,17 @@
+ 	for_each_possible_cpu(cpu) {
+ 		struct page *pend_page;
+ 
++		if (its_fixed_lpi_tables()) {
++			pend_page = phys_to_page(its_fixed_lpi_tables() +
++						 LPI_PROPBASE_SZ +
++						 (u64)cpu * LPI_PENDBASE_SZ);
++			memset(page_address(pend_page), 0, LPI_PENDBASE_SZ);
++			gic_flush_dcache_to_poc(page_address(pend_page),
++						LPI_PENDBASE_SZ);
++			gic_data_rdist_cpu(cpu)->pend_page = pend_page;
++			continue;
++		}
++
+ 		pend_page = its_allocate_pending_table(GFP_NOWAIT);
+ 		if (!pend_page) {
+ 			pr_err("Failed to allocate PENDBASE for CPU%d\n", cpu);

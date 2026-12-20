@@ -1,0 +1,66 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] watchdog: sbsa_gwdt: sync the hardware state on resume/restore
+
+Two problems around hibernation:
+
+- suspend/resume only look at WDOG_HW_RUNNING, which is set at probe when
+  the firmware left the watchdog enabled. A watchdog started by userspace
+  (WDOG_ACTIVE) keeps running while tasks are frozen and the hibernation
+  image is written, and resets the machine if that takes longer than the
+  timeout.
+
+- after a hibernation restore the hardware is in the state the boot kernel
+  left it in. If the boot kernel armed the watchdog and the restored
+  kernel does not use it, nobody pings it and the machine resets one
+  timeout after the restore.
+
+Stop the watchdog on suspend/freeze when it is active or hw-running, and
+on resume/thaw/restore either reprogram and start it or stop it, according
+to the driver state.
+---
+diff -ruN a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
+--- a/drivers/watchdog/sbsa_gwdt.c	2026-12-04 15:10:41.929353608 +0100
++++ b/drivers/watchdog/sbsa_gwdt.c	2026-12-04 15:10:41.948514457 +0100
+@@ -398,24 +398,38 @@
+ 	return 0;
+ }
+ 
+-/* Disable watchdog if it is active during suspend */
++/*
++ * Disable the watchdog during suspend and hibernation. Check WDOG_ACTIVE as
++ * well as WDOG_HW_RUNNING: the latter is only set when the firmware left the
++ * watchdog enabled at probe, not when userspace started it.
++ */
+ static int __maybe_unused sbsa_gwdt_suspend(struct device *dev)
+ {
+ 	struct sbsa_gwdt *gwdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_hw_running(&gwdt->wdd))
++	if (watchdog_active(&gwdt->wdd) || watchdog_hw_running(&gwdt->wdd))
+ 		sbsa_gwdt_stop(&gwdt->wdd);
+ 
+ 	return 0;
+ }
+ 
+-/* Enable watchdog if necessary */
++/*
++ * Bring the hardware in line with the driver state. After a hibernation
++ * restore the hardware is in whatever state the boot kernel left it in: it
++ * may be armed (with another timeout) although nobody is going to ping it
++ * here, which resets the machine shortly after the restore. So program the
++ * timeout and start it if it should run, and explicitly stop it otherwise.
++ */
+ static int __maybe_unused sbsa_gwdt_resume(struct device *dev)
+ {
+ 	struct sbsa_gwdt *gwdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_hw_running(&gwdt->wdd))
++	if (watchdog_active(&gwdt->wdd) || watchdog_hw_running(&gwdt->wdd)) {
++		sbsa_gwdt_set_timeout(&gwdt->wdd, gwdt->wdd.timeout);
+ 		sbsa_gwdt_start(&gwdt->wdd);
++	} else {
++		sbsa_gwdt_stop(&gwdt->wdd);
++	}
+ 
+ 	return 0;
+ }

@@ -1,0 +1,435 @@
+From 81b1aafa0a00b85282e19223a0061f5270364796 Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <botmain@localhost>
+Date: Wed, 2 Dec 2026 23:58:02 +0100
+Subject: [PATCH] linux: show the Qualcomm Hexagon NPU (CDSP) next to the GPUs
+
+Snapdragon SoCs run their NPU (Hexagon NSP/HTP) inside the compute DSP,
+reached through remoteproc + FastRPC. There is no accel/DRM driver, so add
+an "npu" pseudo-GPU that shows what Linux has:
+
+- state:       CDSP remoteproc state (running/offline/crashed)
+- clients:     processes with a /dev/fastrpc-cdsp* session open
+- temperature: hottest of the nsp* thermal zones
+- utilization: real Q6 (DSP core) utilization from /run/npu-load, written by
+               the npu-profile helper (a FastRPC call to the DSP-side sysmon
+               service, i.e. where Qualcomm Profiler gets its numbers). The
+               file is ts=/q6=/clock_khz=/hvx=/hmx= and is ignored when older
+               than 5 s, so a dead helper falls back to:
+- fallback:    "awake %" from /sys/kernel/debug/qcom_stats/cdsp (root only,
+               RPMh sleep accounting at 19.2 MHz), else state + client count
+
+The NPU is excluded from the GPU average. Enabled by the new "npu"
+shown_gpus value, which is in the default list and is implied by configs
+saved with the previous defaults.
+---
+
+ src/btop_config.cpp        |   4 +-
+ src/btop_draw.cpp          |  28 +++++-
+ src/btop_menu.cpp          |   3 +-
+ src/btop_shared.hpp        |   7 ++
+ src/linux/btop_collect.cpp | 234 ++++++++++++++++++++++++++++++++++++++++++++-
+ 5 files changed, 267 insertions(+), 9 deletions(-)
+
+diff --git a/src/btop_config.cpp b/src/btop_config.cpp
+index db9928a..d1d929b 100644
+--- a/src/btop_config.cpp
++++ b/src/btop_config.cpp
+@@ -239,7 +239,7 @@ namespace Config {
+ 		{"rsmi_measure_pcie_speeds",
+ 								"#* Measure PCIe throughput on AMD cards, may impact performance on certain cards."},
+ 		{"gpu_mirror_graph",	"#* Horizontally mirror the GPU graph."},
+-		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple qualcomm\""},
++		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple qualcomm npu\""},
+ 		{"custom_gpu_name0",	"#* Custom gpu0 model name, empty string to disable."},
+ 		{"custom_gpu_name1",	"#* Custom gpu1 model name, empty string to disable."},
+ 		{"custom_gpu_name2",	"#* Custom gpu2 model name, empty string to disable."},
+@@ -288,7 +288,7 @@ namespace Config {
+ 		{"custom_gpu_name4", ""},
+ 		{"custom_gpu_name5", ""},
+ 		{"show_gpu_info", "Auto"},
+-		{"shown_gpus", "nvidia amd intel apple qualcomm"}
++		{"shown_gpus", "nvidia amd intel apple qualcomm npu"}
+ 	#endif
+ 	};
+ 	std::unordered_map<std::string_view, string> stringsTmp;
+diff --git a/src/btop_draw.cpp b/src/btop_draw.cpp
+index fbc99c0..d4ae600 100644
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -532,6 +532,7 @@ namespace Cpu {
+ 	vector<Draw::Graph> graphs_lower;
+ 	Draw::Meter cpu_meter;
+ 	vector<Draw::Meter> gpu_meters;
++	vector<int> gpu_meter_widths;
+ 	vector<Draw::Graph> core_graphs;
+ 	vector<Draw::Graph> temp_graphs;
+ 	vector<Draw::Graph> gpu_temp_graphs;
+@@ -670,6 +671,7 @@ namespace Cpu {
+ 				gpu_temp_graphs.resize(gpus.size());
+ 				gpu_mem_graphs.resize(gpus.size());
+ 				gpu_meters.resize(gpus.size());
++				gpu_meter_widths.assign(gpus.size(), 0);
+ 
+ 				// Shrink gpu graph width in small boxes to prevent line width extending past box border
+ 				auto gpu_graph_width = b_width < 42 ? 4 : 5;
+@@ -694,6 +696,7 @@ namespace Cpu {
+ 					width_left -= (gpu.supported_functions.pwr_usage ? 6 : 0);
+ 					if (gpu.supported_functions.gpu_utilization) {
+ 						gpu_meters[i] = Draw::Meter{width_left, "cpu" };
++						gpu_meter_widths[i] = width_left;
+ 					}
+ 				}
+ 			}
+@@ -947,9 +950,18 @@ namespace Cpu {
+ 			for (unsigned long i = 0; i < gpus.size(); ++i) {
+ 				if (gpu_auto and v_contains(Gpu::shown_panels, i))
+ 					continue;
+-				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU";
+-				if (gpus.size() > 1) out += rjust(to_string(i), 1 + (gpus.size() > 9));
+-				if (gpus[i].supported_functions.gpu_utilization) {
++				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + (gpus[i].is_npu ? "NPU" : "GPU");
++				if (gpus.size() > 1) out += rjust(gpus[i].is_npu ? string{} : to_string(i), 1 + (gpus.size() > 9));
++				if (gpus[i].is_npu and not gpus[i].npu_load_known) {
++					//? No load counter without root: state and FastRPC client count in the meter's place
++					const string info = (gpus[i].npu_state == "running" ? "on" : gpus[i].npu_state)
++						+ ' ' + to_string(gpus[i].npu_clients) + (gpus[i].npu_clients == 1 ? " client" : " clients");
++					const size_t info_width = (b_columns > 1 and i < gpu_meter_widths.size() ? gpu_meter_widths[i] : 0) + 4;
++					out += ' ' + Theme::c("inactive_fg") + ljust(info, info_width) + Theme::c("main_fg");
++					if (b_columns == 1)
++						out += ' ';
++				}
++				else if (gpus[i].supported_functions.gpu_utilization) {
+ 					out += ' ';
+ 					if (b_columns > 1) {
+ 					out += gpu_meters[i](safeVal(gpus[i].gpu_percent, "gpu-totals"s).back())
+@@ -1085,8 +1097,16 @@ namespace Gpu {
+ 			if (not single_graph)
+ 				out += Mv::to(y + rows_used + graph_up_height, x + 1) + graph_lower(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
+ 
+-			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(safeVal(gpu.gpu_percent, "gpu-totals"s).back())
++			if (gpu.is_npu and not gpu.npu_load_known) {
++				//? NPU without root: no load counter, show the CDSP state and FastRPC clients instead
++				const string info = gpu.npu_state + ", " + to_string(gpu.npu_clients) + (gpu.npu_clients == 1 ? " client" : " clients") + " (load: root)";
++				out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "NPU " + Fx::ub + Theme::c("inactive_fg")
++					+ ljust(info, max(b_width - (show_temps ? 25 : 12), 0) + 6) + Theme::c("main_fg");
++			}
++			else {
++			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + (gpu.is_npu ? "NPU " : "GPU ") + gpu_meter(safeVal(gpu.gpu_percent, "gpu-totals"s).back())
+ 				+ Theme::g("cpu").at(clamp(safeVal(gpu.gpu_percent, "gpu-totals"s).back(), 0ll, 100ll)) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-totals"s).back()), 5) + Theme::c("main_fg") + '%';
++			}
+ 
+ 			//? Temperature graph, I assume the device supports utilization if it supports temperature
+ 			if (show_temps) {
+diff --git a/src/btop_menu.cpp b/src/btop_menu.cpp
+index 795ed50..c714cdf 100644
+--- a/src/btop_menu.cpp
++++ b/src/btop_menu.cpp
+@@ -600,7 +600,8 @@ namespace Menu {
+ 				"",
+ 				"Available values are",
+ 				"\"nvidia\", \"amd\", \"intel\",",
+-				"\"apple\" and \"qualcomm\".",
++				"\"apple\", \"qualcomm\" and \"npu\"",
++				"(Qualcomm Hexagon NPU).",
+ 				"Separate values with whitespace.",
+ 				"",
+ 				"A restart is required to apply changes."},
+diff --git a/src/btop_shared.hpp b/src/btop_shared.hpp
+index c35a681..61604db 100644
+--- a/src/btop_shared.hpp
++++ b/src/btop_shared.hpp
+@@ -173,6 +173,13 @@ namespace Gpu {
+ 
+ 		gpu_info_supported supported_functions;
+ 
++		//? Hexagon NPU (Qualcomm CDSP) shown in a GPU slot: "gpu-totals" is its awake %,
++		//? which only root can read; otherwise the state and client count are drawn instead
++		bool is_npu = false;
++		bool npu_load_known = true;
++		string npu_state;
++		long long npu_clients = 0;
++
+ 		// vector<proc_info> graphics_processes = {}; // TODO
+ 		// vector<proc_info> compute_processes = {};
+ 	};
+diff --git a/src/linux/btop_collect.cpp b/src/linux/btop_collect.cpp
+index 45e233b..18e8298 100644
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -305,6 +305,14 @@ namespace Gpu {
+ 		template <bool is_init> bool collect(gpu_info* gpus_slice);
+ 		uint32_t device_count = 0;
+ 	}
++
++	//? Qualcomm Hexagon NPU (CDSP remoteproc + FastRPC) data collection
++	namespace Npu {
++		bool initialized = false;
++		bool init();
++		template <bool is_init> bool collect(gpu_info* gpus_slice);
++		uint32_t device_count = 0;
++	}
+ }
+ 
+ #endif // GPU_SUPPORT
+@@ -397,6 +405,12 @@ namespace Shared {
+ 			Gpu::Msm::init();
+ 		}
+ 
++		//? Hexagon NPU line; also on for configs saved with an older default list
++		if (shown_gpus.contains("npu") or shown_gpus == "nvidia amd intel apple"
++			or shown_gpus == "nvidia amd intel apple qualcomm") {
++			Gpu::Npu::init();
++		}
++
+ 		if (not Gpu::gpu_names.empty()) {
+ 			for (auto const& [key, _] : Gpu::gpus[0].gpu_percent)
+ 				Cpu::available_fields.push_back(key);
+@@ -2260,6 +2274,217 @@ namespace Gpu {
+ 		}
+ 	}
+ 
++	//* Qualcomm Hexagon NPU, i.e. the compute DSP (CDSP) that runs Hexagon NSP/HTP code through FastRPC.
++	//* The kernel has no accel/DRM driver and no load counter, so this shows what Linux exposes:
++	//*   state:       /sys/class/remoteproc/<cdsp>/state (running, offline, crashed, ...)
++	//*   temperature: hottest of the "nsp*" thermal zones
++	//*   clients:     processes with /dev/fastrpc-cdsp* open (only the user's own unless root)
++	//*   utilization: real Q6 (DSP core) utilization from /run/npu-load, written by the npu-profile
++	//*                helper. That is a FastRPC call to the DSP-side sysmon service (the same data
++	//*                Qualcomm Profiler uses); it needs a helper process because it is a user-PD
++	//*                RPC, not a kernel interface. The file is "ts= q6= clock_khz= hvx= hmx=" and is
++	//*                ignored when older than a few seconds, so a dead helper falls back to:
++	//*   fallback:    "awake %" of the CDSP from /sys/kernel/debug/qcom_stats/cdsp (RPMh sleep
++	//*                stats, root only), or the state + client count when that is unreadable.
++	namespace Npu {
++		fs::path state_path;
++		fs::path stats_path = "/sys/kernel/debug/qcom_stats/cdsp";
++		fs::path load_path = "/run/npu-load";
++		vector<fs::path> temp_paths;
++		bool stats_readable = false;
++		bool load_available = false;
++		uint64_t last_sleep_ticks = 0;
++		std::chrono::steady_clock::time_point last_sample;
++		constexpr double ticks_per_second = 19'200'000.0; // 19.2 MHz always-on timer
++		constexpr std::chrono::seconds load_max_age{5};
++
++		//? One sample from npu-profile: q6 is % of max Q6 clock, clock is the effective Q6 clock.
++		struct load_sample {
++			long long q6 = -1;      // <0 => not parsable
++			long long clock_mhz = 0;
++			long long hvx = 0;
++			long long hmx = 0;
++		};
++
++		//? Reads /run/npu-load if a helper refreshed it recently; std::nullopt means use the fallback.
++		//? Note: readfile() drops the newlines, so look the keys up in the flat text instead of
++		//? splitting lines; from_chars stops at the next key name.
++		std::optional<load_sample> read_npu_load() {
++			std::error_code ec;
++			const auto mtime = fs::last_write_time(load_path, ec);
++			if (ec) return std::nullopt;
++			const auto age = fs::file_time_type::clock::now() - mtime;
++			if (age > load_max_age or age < -load_max_age) return std::nullopt;
++
++			const string text = readfile(load_path, "");
++			if (text.empty()) return std::nullopt;
++
++			auto value_of = [&text](const string& key) -> std::optional<double> {
++				const string pattern = key + '=';
++				const auto pos = text.find(pattern);
++				if (pos == string::npos) return std::nullopt;
++				const auto first = text.data() + pos + pattern.size();
++				double value = 0;
++				const auto [ptr, err] = std::from_chars(first, text.data() + text.size(), value);
++				if (err != std::errc()) return std::nullopt;
++				return value;
++			};
++
++			const auto q6 = value_of("q6");
++			if (not q6) return std::nullopt;
++
++			load_sample sample;
++			sample.q6 = std::llround(*q6);
++			if (const auto v = value_of("clock_khz")) sample.clock_mhz = std::llround(*v / 1000.0);
++			if (const auto v = value_of("hvx")) sample.hvx = std::llround(*v);
++			if (const auto v = value_of("hmx")) sample.hmx = std::llround(*v);
++			return sample;
++		}
++
++		//? "Accumulated Duration: N" from qcom_stats, includes the sleep in progress
++		std::optional<uint64_t> read_sleep_ticks() {
++			std::ifstream file(stats_path);
++			if (not file.good()) return std::nullopt;
++			for (string line; getline(file, line);) {
++				if (not line.starts_with("Accumulated Duration:")) continue;
++				const auto start = line.find_first_of("0123456789");
++				if (start == string::npos) return std::nullopt;
++				uint64_t ticks = 0;
++				const auto [ptr, ec] = std::from_chars(line.data() + start, line.data() + line.size(), ticks);
++				if (ec != std::errc()) return std::nullopt;
++				return ticks;
++			}
++			return std::nullopt;
++		}
++
++		//? Processes holding a FastRPC session to the CDSP (fastrpc-cdsp, fastrpc-cdsp-secure, fastrpc-cdsp1...)
++		long long count_clients() {
++			long long clients = 0;
++			std::error_code ec;
++			for (const auto& proc : fs::directory_iterator("/proc", ec)) {
++				const string pid = proc.path().filename();
++				if (pid.empty() or not std::isdigit(static_cast<unsigned char>(pid[0]))) continue;
++				std::error_code fd_ec;
++				for (const auto& fd : fs::directory_iterator(proc.path() / "fd", fd_ec)) {
++					std::error_code link_ec;
++					if (fs::read_symlink(fd.path(), link_ec).string().starts_with("/dev/fastrpc-cdsp")) {
++						++clients;
++						break;
++					}
++				}
++			}
++			return clients;
++		}
++
++		bool init() {
++			if (initialized) return false;
++
++			std::error_code ec;
++			for (const auto& entry : fs::directory_iterator("/sys/class/remoteproc", ec)) {
++				if (readfile(entry.path() / "name") == "cdsp") {
++					state_path = entry.path() / "state";
++					break;
++				}
++			}
++			if (state_path.empty()) {
++				Logger::debug("No cdsp remoteproc found, the Hexagon NPU will not be shown");
++				return false;
++			}
++
++			for (const auto& zone : fs::directory_iterator("/sys/class/thermal", ec)) {
++				if (zone.path().filename().string().starts_with("thermal_zone")
++					and readfile(zone.path() / "type").starts_with("nsp"))
++					temp_paths.push_back(zone.path() / "temp");
++			}
++
++			//? debugfs is mode 0700: the error_code overload keeps a non-root btop from throwing
++			std::error_code stats_ec;
++			stats_readable = fs::exists(stats_path, stats_ec) and not stats_ec and read_sleep_ticks().has_value();
++
++			//? The helper's file gives a real load and the Q6 clock. Decide once whether the
++			//? clock line exists so the box layout doesn't change between frames.
++			std::error_code load_ec;
++			load_available = fs::exists(load_path, load_ec) and not load_ec;
++
++			device_count = 1;
++			const auto offset = Nvml::device_count + Rsmi::device_count + Intel::device_count + Msm::device_count;
++			gpus.resize(offset + device_count);
++			gpu_names.resize(offset + device_count);
++			gpu_names[offset] = "Hexagon NPU";
++
++			initialized = true;
++			Npu::collect<1>(gpus.data() + offset);
++
++			return true;
++		}
++
++		template <bool is_init> bool collect(gpu_info* gpus_slice) {
++			if (!initialized) return false;
++
++			if constexpr(is_init) {
++				gpus_slice->supported_functions = {
++					.gpu_utilization = true, // drawn as state + clients when the load is unknown
++					.mem_utilization = false,
++					.gpu_clock = load_available,
++					.mem_clock = false,
++					.pwr_usage = false,
++					.pwr_state = false,
++					.temp_info = not temp_paths.empty(),
++					.mem_total = false,
++					.mem_used = false,
++					.pcie_txrx = false,
++					.encoder_utilization = false,
++					.decoder_utilization = false
++				};
++				gpus_slice->is_npu = true;
++			}
++
++			gpus_slice->npu_state = readfile(state_path, "unknown");
++			gpus_slice->npu_clients = count_clients();
++
++			if (gpus_slice->supported_functions.temp_info) {
++				long long temp = 0;
++				for (const auto& path : temp_paths) {
++					long long zone_temp = 0;
++					const string value = readfile(path, "0");
++					std::from_chars(value.data(), value.data() + value.size(), zone_temp);
++					temp = std::max(temp, zone_temp / 1000);
++				}
++				gpus_slice->temp.push_back(temp);
++			}
++
++			//? Real DSP-side utilization from npu-profile (sysmon query over FastRPC)
++			long long utilization = 0;
++			const auto load = read_npu_load();
++			gpus_slice->npu_load_known = load.has_value() or stats_readable;
++
++			if (load) {
++				//? Real DSP-side utilization from npu-profile (sysmon query over FastRPC)
++				utilization = clamp(load->q6, 0ll, 100ll);
++				if (gpus_slice->supported_functions.gpu_clock)
++					gpus_slice->gpu_clock_speed = static_cast<unsigned int>(std::max(load->clock_mhz, 0ll));
++			}
++			else if (stats_readable) {
++				//? Fallback: "awake %" from the RPMh sleep stats (root only, not compute load)
++				const auto now = std::chrono::steady_clock::now();
++				if (const auto ticks = read_sleep_ticks()) {
++					if constexpr(not is_init) {
++						const double elapsed = std::chrono::duration<double>(now - last_sample).count();
++						if (elapsed > 0 and *ticks >= last_sleep_ticks) {
++							const double slept = static_cast<double>(*ticks - last_sleep_ticks) / ticks_per_second;
++							utilization = clamp(static_cast<long long>(round(100.0 * (1.0 - slept / elapsed))), 0ll, 100ll);
++						}
++					}
++					last_sleep_ticks = *ticks;
++				}
++			}
++			last_sample = std::chrono::steady_clock::now();
++			gpus_slice->gpu_percent.at("gpu-totals").push_back(utilization);
++
++			return true;
++		}
++	}
++
+ 	//? Collect data from GPU-specific libraries
+ 	auto collect(bool no_update) -> vector<gpu_info>& {
+ 		if (Runner::stopping or (no_update and not gpus.empty())) return gpus;
+@@ -2271,15 +2496,20 @@ namespace Gpu {
+ 		Rsmi::collect<0>(gpus.data() + Nvml::device_count); // size = Rsmi::device_count
+ 		Intel::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count); // size = Intel::device_count
+ 		Msm::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Intel::device_count); // size = Msm::device_count
++		Npu::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Intel::device_count + Msm::device_count); // size = Npu::device_count
+ 
+ 		//* Calculate average usage
+ 		long long avg = 0;
+ 		long long mem_usage_total = 0;
+ 		long long mem_total = 0;
+ 		long long pwr_total = 0;
++		long long avg_count = 0;
+ 		for (auto& gpu : gpus) {
+-			if (gpu.supported_functions.gpu_utilization)
++			//? The NPU's "awake %" is not GPU load, keep it out of the GPU average
++			if (gpu.supported_functions.gpu_utilization and not gpu.is_npu) {
+ 				avg += gpu.gpu_percent.at("gpu-totals").back();
++				++avg_count;
++			}
+ 			if (gpu.supported_functions.mem_used)
+ 				mem_usage_total += gpu.mem_used;
+ 			if (gpu.supported_functions.mem_total)
+@@ -2301,7 +2531,7 @@ namespace Gpu {
+ 			}
+ 		}
+ 
+-		shared_gpu_percent.at("gpu-average").push_back(avg / gpus.size());
++		shared_gpu_percent.at("gpu-average").push_back(avg / max(avg_count, 1ll));
+ 		if (mem_total != 0)
+ 			shared_gpu_percent.at("gpu-vram-total").push_back(static_cast<long long>(round(mem_usage_total * 100.0 / mem_total)));
+ 		if (gpu_pwr_total_max != 0)

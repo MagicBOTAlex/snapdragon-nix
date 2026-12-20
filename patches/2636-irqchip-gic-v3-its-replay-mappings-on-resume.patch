@@ -1,0 +1,118 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] irqchip/gic-v3-its: replay device and event mappings on resume
+
+After a hibernation restore, an ITS that keeps its translation state
+internally (here the ITS emulated by the Gunyah hypervisor on X1P42100) only
+knows the MAPD/MAPTI commands issued by the boot kernel. The restored kernel
+assigned LPIs differently, so MSIs arrive on LPIs nobody listens on: NVMe
+logs "I/O tag N QID 0 timeout, completion polled" for every command and the
+system crawls.
+
+Replay MAPC for every known collection, MAPD(V=0), MAPD(V=1) and MAPTI for
+every device and
+allocated event, then INVALL, at the end of its_restore_enable().
+---
+diff -ruN a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
+--- a/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 08:03:18.011841181 +0100
++++ b/drivers/irqchip/irq-gic-v3-its.c	2026-12-04 09:24:56.394866118 +0100
+@@ -118,6 +118,7 @@
+ 	u32			ctlr_save;
+ 	u32			mpidr;
+ 	struct list_head	its_device_list;
++	struct irq_domain	*hib_domain;	/* for the resume mapping replay */
+ 	u64			flags;
+ 	unsigned long		list_nr;
+ 	int			numa_node;
+@@ -5041,6 +5042,72 @@
+ 	return err;
+ }
+ 
++/*
++ * After a hibernation restore the ITS may only know the mappings the *boot*
++ * kernel issued (an ITS that keeps translation state internally, e.g. one
++ * emulated by a hypervisor, does not re-read the restored memory tables).
++ * Device/event -> LPI assignments differ between the two kernels, so MSIs
++ * would arrive on LPIs the restored kernel does not use (seen: NVMe
++ * "timeout, completion polled" on every command). Replay every collection,
++ * device and event mapping. Runs from syscore resume: one CPU, IRQs off, no
++ * concurrent device allocation, so the device list is walked unlocked.
++ */
++static void its_replay_mappings(struct its_node *its)
++{
++	struct its_device *dev;
++	unsigned int ndev = 0, nev = 0;
++	int cpu;
++
++	for_each_possible_cpu(cpu) {
++		struct its_collection *col = &its->collections[cpu];
++
++		if (col->target_address || cpu == smp_processor_id())
++			its_send_mapc(its, col, 1);
++	}
++
++	list_for_each_entry(dev, &its->its_device_list, entry) {
++		struct event_lpi_map *map = &dev->event_map;
++		int event;
++
++		/*
++		 * Unmap first: MAPTI on an event that is still mapped (by the
++		 * boot kernel) is UNPREDICTABLE and may be ignored.
++		 */
++		its_send_mapd(dev, 0);
++		its_send_mapd(dev, 1);
++		ndev++;
++		if (map->vm)
++			continue;
++		for_each_set_bit(event, map->lpi_map, map->nr_lpis) {
++			irq_hw_number_t lpi = map->lpi_base + event;
++			unsigned int virq = its->hib_domain ?
++				irq_find_mapping(its->hib_domain, lpi) : 0;
++			struct irq_data *d = virq ? irq_get_irq_data(virq) : NULL;
++
++			/*
++			 * Only events that are active now. Managed interrupts
++			 * of the offline CPUs are deactivated and get their
++			 * MAPTI when the CPU comes back; mapping them here
++			 * too would MAPTI an already mapped event.
++			 */
++			if (!d || !irqd_is_activated(d))
++				continue;
++			its_send_mapti(dev, lpi, event);
++			nev++;
++		}
++	}
++
++	for_each_possible_cpu(cpu) {
++		struct its_collection *col = &its->collections[cpu];
++
++		if (col->target_address || cpu == smp_processor_id())
++			its_send_invall(its, col);
++	}
++
++	pr_info("ITS@%pa: replayed %u devices, %u events\n", &its->phys_base,
++		ndev, nev);
++}
++
+ static void its_restore_enable(void *data)
+ {
+ 	struct its_node *its;
+@@ -5097,6 +5164,8 @@
+ 		if (its->collections[smp_processor_id()].col_id <
+ 		    GITS_TYPER_HCC(gic_read_typer(base + GITS_TYPER)))
+ 			its_cpu_init_collection(its);
++
++		its_replay_mappings(its);
+ 	}
+ 	raw_spin_unlock(&its_lock);
+ }
+@@ -5160,7 +5229,9 @@
+ 	info->data = its;
+ 	dom_info.host_data = info;
+ 
+-	if (!msi_create_parent_irq_domain(&dom_info, &gic_v3_its_msi_parent_ops)) {
++	its->hib_domain = msi_create_parent_irq_domain(&dom_info,
++						       &gic_v3_its_msi_parent_ops);
++	if (!its->hib_domain) {
+ 		kfree(info);
+ 		return -ENOMEM;
+ 	}

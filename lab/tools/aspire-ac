@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Control the laptop charger through Home Assistant.
+#   tools/aspire-ac status | on | off
+# Needs HASS_TOKEN in the environment (long-lived token, never stored here).
+#   HASS_TOKEN=... tools/aspire-ac off
+# Entity: switch.grillplats_plug at ha.deprived.dev (see plan.md §4.5).
+set -euo pipefail
+: "${HASS_TOKEN:?set HASS_TOKEN (Home Assistant long-lived token)}"
+H=${HASS_URL:-https://ha.deprived.dev}
+ENTITY=${ENTITY:-switch.grillplats_plug}
+api() { curl -sS -m 15 -H "Authorization: Bearer $HASS_TOKEN" "$@"; }
+case "${1:-status}" in
+  status)
+    api "$H/api/states/$ENTITY" |
+      tr ',' '\n' | grep -E '"state"|"last_changed"' | head -2
+    ;;
+  on|off)
+    api -H "Content-Type: application/json" -X POST \
+      "$H/api/services/switch/turn_$1" -d "{\"entity_id\":\"$ENTITY\"}" >/dev/null
+    echo "charger: $1"
+    ;;
+  *)
+    echo "usage: $0 status|on|off" >&2; exit 2;;
+esac

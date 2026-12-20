@@ -1,0 +1,86 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] PCI: qcom: power the host fully down for hibernation
+
+On freeze the host kept its link (ASPM L1, no D3cold), so the hibernation
+image recorded the controller as powered. After a cold boot the restored
+kernel then took the "not suspended" resume path and read DBI from a
+controller the boot kernel had never clocked (the Wi-Fi host on X1P42100
+never probes in the initrd), stalling the NoC and resetting the SoC.
+
+Force the full power-down path for freeze/poweroff (new dw_pcie
+force_suspend flag) so thaw/restore always run the full host init.
+---
+diff -ruN a/drivers/pci/controller/dwc/pcie-designware.h b/drivers/pci/controller/dwc/pcie-designware.h
+--- a/drivers/pci/controller/dwc/pcie-designware.h	2026-12-03 16:40:43.108145809 +0100
++++ b/drivers/pci/controller/dwc/pcie-designware.h	2026-12-03 16:40:43.118298881 +0100
+@@ -575,6 +575,12 @@
+ 	struct reset_control_bulk_data	core_rsts[DW_PCIE_NUM_CORE_RSTS];
+ 	struct gpio_desc		*pe_rst;
+ 	bool			suspended;
++	/*
++	 * Power the host fully down in dw_pcie_suspend_noirq() even when the
++	 * link could stay up (ASPM, no D3cold). Used for hibernation, where
++	 * the image must not assume the controller keeps power and clocks.
++	 */
++	bool			force_suspend;
+ 	struct debugfs_info	*debugfs;
+ 	enum			dw_pcie_device_mode mode;
+ 	u16			ptm_vsec_offset;
+diff -ruN a/drivers/pci/controller/dwc/pcie-designware-host.c b/drivers/pci/controller/dwc/pcie-designware-host.c
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c	2026-12-03 16:40:43.108125020 +0100
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c	2026-12-03 16:40:43.118372451 +0100
+@@ -1231,7 +1231,8 @@
+ 	if (!dw_pcie_link_up(pci))
+ 		goto stop_link;
+ 
+-	if (!pci_host_common_d3cold_possible(pci->pp.bridge, &pme_capable))
++	if (!pci_host_common_d3cold_possible(pci->pp.bridge, &pme_capable) &&
++	    !pci->force_suspend)
+ 		return 0;
+ 
+ 	if (pci->pp.ops->pme_turn_off) {
+diff -ruN a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+--- a/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-03 16:40:43.108097117 +0100
++++ b/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-03 16:40:43.118469275 +0100
+@@ -2501,8 +2501,40 @@
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
+ 
++/*
++ * Hibernation: the restored kernel cannot rely on the controller state left
++ * by the boot kernel (which may never have probed this host, or may have
++ * quiesced it differently). Fully power the host down on freeze/poweroff so
++ * the image records it as suspended, and thaw/restore then always run the
++ * full host init (clocks, PHY, PERST, link training), as on cold boot.
++ * Keeping the link up and only touching the interconnect, as for s2idle,
++ * makes the restored kernel read DBI from an unclocked controller, which
++ * stalls the NoC and resets the SoC.
++ */
++static int qcom_pcie_hib_suspend_noirq(struct device *dev)
++{
++	struct qcom_pcie *pcie = dev_get_drvdata(dev);
++	int ret;
++
++	if (!pcie)
++		return 0;
++
++	pcie->pci->force_suspend = true;
++	ret = qcom_pcie_suspend_noirq(dev);
++	pcie->pci->force_suspend = false;
++	dev_dbg(dev, "hibernation: host %s\n",
++		pcie->pci->suspended ? "powered down" : "kept on");
++
++	return ret;
++}
++
+ static const struct dev_pm_ops qcom_pcie_pm_ops = {
+-	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
++	.suspend_noirq	= qcom_pcie_suspend_noirq,
++	.resume_noirq	= qcom_pcie_resume_noirq,
++	.freeze_noirq	= qcom_pcie_hib_suspend_noirq,
++	.thaw_noirq	= qcom_pcie_resume_noirq,
++	.poweroff_noirq	= qcom_pcie_hib_suspend_noirq,
++	.restore_noirq	= qcom_pcie_resume_noirq,
+ };
+ 
+ static struct platform_driver qcom_pcie_driver = {

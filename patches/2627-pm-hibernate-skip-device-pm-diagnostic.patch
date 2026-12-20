@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snapdragon-nix <local@snapdragon-nix>
+Date: Thu, 3 Dec 2026 16:00:00 +0100
+Subject: [PATCH] PM: hibernate: TEST hib_skip_dev_pm for console diagnostics
+
+Hibernation turns the panel console off twice before the interesting part:
+console_suspend_all() and dpm_suspend() (display driver) in
+hibernation_snapshot(), then dpm_suspend_end() in create_image(). A fault in
+swsusp_arch_suspend()/swsusp_write() therefore leaves no visible trace, and
+netconsole dies with the netdev.
+
+Add hib_skip_dev_pm (core_param). When set, hibernation keeps devices and the
+console powered across the image phase, so the framebuffer console (and, if the
+driver supports netpoll in that state, netconsole) can show the failure.
+Diagnostic only: such an image is not meant to be resumed. Also add pr_info
+markers around swsusp_arch_suspend() and swsusp_write().
+--- a/kernel/power/hibernate.c
++++ b/kernel/power/hibernate.c
+@@ -34,6 +34,17 @@
+ #include <linux/security.h>
+ #include <linux/secretmem.h>
+ #include <trace/events/power.h>
++#include <linux/moduleparam.h>
++
++/*
++ * TEST-ONLY (patch 2627): skip device/console power management during
++ * hibernation so the framebuffer console and netconsole stay alive across
++ * swsusp_arch_suspend()/swsusp_write(). Without this, dpm_suspend() plus the
++ * display driver suspend turn the panel off before the image phase can print
++ * anything, which makes a crash there invisible.
++ */
++static bool hib_skip_dev_pm;
++core_param(hib_skip_dev_pm, hib_skip_dev_pm, bool, 0644);
+ 
+ #include "power.h"
+ 
+@@ -325,10 +336,12 @@
+ {
+ 	int error;
+ 
+-	error = dpm_suspend_end(PMSG_FREEZE);
+-	if (error) {
+-		pr_err("Some devices failed to power down, aborting\n");
+-		return error;
++	if (!hib_skip_dev_pm) {
++		error = dpm_suspend_end(PMSG_FREEZE);
++		if (error) {
++			pr_err("Some devices failed to power down, aborting\n");
++			return error;
++		}
+ 	}
+ 
+ 	error = platform_pre_snapshot(platform_mode);
+@@ -355,7 +368,10 @@
+ 	in_suspend = 1;
+ 	save_processor_state();
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, true);
++	pr_info("Test: entering swsusp_arch_suspend (skip_dev_pm=%d)\n",
++		hib_skip_dev_pm);
+ 	error = swsusp_arch_suspend();
++	pr_info("Test: swsusp_arch_suspend returned %d\n", error);
+ 	/* Restore control flow magically appears here */
+ 	restore_processor_state();
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, false);
+@@ -386,8 +402,9 @@
+  Platform_finish:
+ 	platform_finish(platform_mode);
+ 
+-	dpm_resume_start(in_suspend ?
+-		(error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE);
++	if (!hib_skip_dev_pm)
++		dpm_resume_start(in_suspend ?
++			(error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE);
+ 
+ 	return error;
+ }
+@@ -431,10 +448,14 @@
+ 		goto Thaw;
+ 	}
+ 
+-	console_suspend_all();
+-	pm_restrict_gfp_mask();
++	if (hib_skip_dev_pm) {
++		error = 0;
++	} else {
++		console_suspend_all();
++		pm_restrict_gfp_mask();
+ 
+-	error = dpm_suspend(PMSG_FREEZE);
++		error = dpm_suspend(PMSG_FREEZE);
++	}
+ 
+ 	if (error || hibernation_test(TEST_DEVICES))
+ 		platform_recover(platform_mode);
+@@ -452,10 +473,12 @@
+ 		swsusp_free();
+ 
+ 	msg = in_suspend ? (error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE;
+-	dpm_resume(msg);
++	if (!hib_skip_dev_pm) {
++		dpm_resume(msg);
+ 
+-	if (error || !in_suspend)
+-		pm_restore_gfp_mask();
++		if (error || !in_suspend)
++			pm_restore_gfp_mask();
++	}
+ 
+ 	console_resume_all();
+ 	dpm_complete(msg);
+@@ -838,7 +861,10 @@
+ 		}
+ 
+ 		pm_pr_dbg("Writing hibernation image.\n");
++		pr_info("Test: writing hibernation image (mode=%d)\n",
++			hibernation_mode);
+ 		error = swsusp_write(flags);
++		pr_info("Test: swsusp_write returned %d\n", error);
+ 		swsusp_free();
+ 		if (!error) {
+ 			if (hibernation_mode == HIBERNATION_TEST_RESUME)
+-- 
+2.56.0

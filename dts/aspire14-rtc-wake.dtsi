@@ -1,0 +1,10 @@
+// Enable the PMK8550 RTC alarm and make it a wake source (test).
+//
+// The A14 DTS marks the RTC with `qcom,no-alarm`, and rtc-pm8xxx then never
+// requests the alarm IRQ, so /sys/class/rtc/rtc0/wakealarm does not exist and
+// rtcwake cannot arm a wake. The PMIC node does carry an alarm interrupt in
+// the live DT, so try enabling it and let the RTC wake the SoC.
+&pmk8550_rtc {
+	/delete-property/ qcom,no-alarm;
+	wakeup-source;
+};

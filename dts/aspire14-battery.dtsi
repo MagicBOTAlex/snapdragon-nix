@@ -1,0 +1,13 @@
+/* x1p42100-acer-aspire-14-ai: firmware charge limit state.
+ * The ADSP battery manager keeps its charge limit (enable, end %, delta %) in PMK8550
+ * SDAM2 @0x7e00 +0x73/0x75/0x76; the cells are already defined in hamoa-pmics.dtsi.
+ * qcom_battmgr seeds charge_control_{start,end}_threshold from them at probe, as on
+ * x1-crd.dtsi, so a limit the firmware kept across a reboot reads back correctly. */
+&{/pmic-glink} {
+	nvmem-cells = <&charge_limit_en>,
+		      <&charge_limit_end>,
+		      <&charge_limit_delta>;
+	nvmem-cell-names = "charge_limit_en",
+			   "charge_limit_end",
+			   "charge_limit_delta";
+};

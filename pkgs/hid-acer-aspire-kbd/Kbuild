@@ -1,0 +1,1 @@
+obj-m += hid-acer-aspire-kbd.o

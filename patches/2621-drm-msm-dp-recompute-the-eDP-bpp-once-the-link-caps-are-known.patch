@@ -1,0 +1,59 @@
+From 0c9d9478982bc7ef09bd50e19cf63ff9defd0bd3 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Wed, 2 Dec 2026 23:54:10 +0100
+Subject: [PATCH] drm/msm/dp: recompute the eDP bpp once the link caps are
+ known
+
+Since the mode is programmed from .atomic_pre_enable(), the first eDP
+enable after boot computes the bpp before msm_dp_hpd_plug_handle() has
+read the sink's link caps. msm_dp_panel_get_supported_bpp() then sees
+num_lanes = 0 and rate = 0, every candidate fails the bandwidth check
+and the stream is set up with the 18 bpp minimum: the panel is driven at
+6 bpc until the next modeset.
+
+Seen on the Acer Aspire 14 AI (CSW MNE007QS3-A, 8 bpc EDID, 1920x1200 at
+120 Hz, eDP 2 lanes HBR2): debugfs eDP-1/dp_debug reports "bpp = 18"
+although 24 bpp (7.67 Gb/s) fits the 8.64 Gb/s link.
+
+Recompute the bpp after the plug handler for eDP, before link training
+and stream setup use it.
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 586b595..8d6dc24 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -824,9 +824,27 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
+ 
+ 	drm_dbg_dp(dp->drm_dev, "sink_count=%d\n", dp->link->sink_count);
+ 
+-	if (msm_dp_display->is_edp)
++	if (msm_dp_display->is_edp) {
+ 		msm_dp_hpd_plug_handle(dp);
+ 
++		/*
++		 * .atomic_pre_enable() picked the bpp before the eDP link caps
++		 * were read for the first time (they are read by the plug
++		 * handler above), so the link-bandwidth check saw 0 lanes at
++		 * 0 kHz and fell back to 18 bpp. Redo the choice now that the
++		 * link caps are known; link training and stream setup below
++		 * use it.
++		 */
++		if (!msm_dp_display_check_video_test(msm_dp_display)) {
++			struct msm_dp_panel *panel = dp->panel;
++			u32 bpp = panel->connector->display_info.bpc * 3;
++
++			panel->msm_dp_mode.bpp =
++				msm_dp_panel_get_mode_bpp(panel, bpp ? bpp : 24,
++							  panel->msm_dp_mode.drm_mode.clock);
++		}
++	}
++
+ 	rc = pm_runtime_resume_and_get(&msm_dp_display->pdev->dev);
+ 	if (rc) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+-- 
+2.56.0
+

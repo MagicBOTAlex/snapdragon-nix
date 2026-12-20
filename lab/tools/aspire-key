@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Send keyboard commands to the laptop through the ESP32-S3 bridge (TCP :25).
+#   aspire-key key f12            aspire-key key ctrl+alt+delete
+#   aspire-key key down 3         aspire-key type some text
+#   aspire-key spam f12 10        aspire-key arm f12 20   (fires on next laptop boot)
+#   aspire-key disarm             aspire-key status
+#   BRIDGE=ip-or-host  (default 192.168.50.7)
+set -euo pipefail
+[ $# -ge 1 ] || { sed -n '2,8p' "$0"; exit 1; }
+printf '%s\n' "$*" | nc -w 3 "${BRIDGE:-192.168.50.7}" 25

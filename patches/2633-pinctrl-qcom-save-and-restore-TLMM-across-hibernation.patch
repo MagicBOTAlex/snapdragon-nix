@@ -1,0 +1,121 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] pinctrl: qcom: save and restore the TLMM configuration across hibernation
+
+The TLMM loses its configuration in the power cycle between writing and
+restoring a hibernation image, and the boot kernel only programs the pins of
+the devices it probes itself. The restored kernel believes every pin is still
+in the state it set, so e.g. the Bluetooth UART on X1P42100 (Acer Aspire 14
+AI) comes back unmuxed and the first HCI command times out.
+
+Save ctl/io/intr_cfg of every valid GPIO on freeze_noirq and write them back
+on restore_noirq. GPIOs outside the valid mask (reserved by the hypervisor or
+secure world) are not touched. Wired up for x1e80100.
+---
+diff -ruN a/drivers/pinctrl/qcom/pinctrl-msm.c b/drivers/pinctrl/qcom/pinctrl-msm.c
+--- a/drivers/pinctrl/qcom/pinctrl-msm.c	2026-12-04 05:57:04.070336924 +0100
++++ b/drivers/pinctrl/qcom/pinctrl-msm.c	2026-12-04 05:57:04.080825487 +0100
+@@ -80,6 +80,9 @@
+ 	const struct msm_pinctrl_soc_data *soc;
+ 	void __iomem *regs[MAX_NR_TILES];
+ 	u32 phys_base[MAX_NR_TILES];
++
++	/* GPIO ctl/io/intr_cfg saved across hibernation, 3 words per GPIO */
++	u32 *hib_regs;
+ };
+ 
+ #define MSM_ACCESSOR(name) \
+@@ -1588,6 +1591,72 @@
+ 
+ EXPORT_SYMBOL(msm_pinctrl_dev_pm_ops);
+ 
++/*
++ * Hibernation: the TLMM loses its whole configuration in the power cycle
++ * between writing and restoring the image, and the boot kernel only programs
++ * the pins of the devices it probes itself. The restored kernel's pinctrl
++ * core still believes every pin is in the state it set, so pins of devices
++ * the boot kernel did not probe (e.g. a Bluetooth UART, GPIO interrupt lines
++ * of HID/EC devices) come back unconfigured. Save the mux/config, output and
++ * interrupt configuration of every GPIO Linux may access before the image is
++ * taken, and write it back in the restored kernel.
++ */
++static int msm_pinctrl_hib_freeze(struct device *dev)
++{
++	struct msm_pinctrl *pctrl = dev_get_drvdata(dev);
++	const struct msm_pingroup *g;
++	unsigned int i, n = pctrl->soc->ngpios;
++
++	if (!pctrl->hib_regs) {
++		pctrl->hib_regs = devm_kcalloc(dev, 3 * n, sizeof(u32),
++					       GFP_KERNEL);
++		if (!pctrl->hib_regs)
++			return -ENOMEM;
++	}
++
++	for (i = 0; i < n; i++) {
++		if (!gpiochip_line_is_valid(&pctrl->chip, i))
++			continue;
++		g = &pctrl->soc->groups[i];
++		pctrl->hib_regs[3 * i] = msm_readl_ctl(pctrl, g);
++		pctrl->hib_regs[3 * i + 1] = msm_readl_io(pctrl, g);
++		pctrl->hib_regs[3 * i + 2] = msm_readl_intr_cfg(pctrl, g);
++	}
++
++	return 0;
++}
++
++static int msm_pinctrl_hib_restore(struct device *dev)
++{
++	struct msm_pinctrl *pctrl = dev_get_drvdata(dev);
++	const struct msm_pingroup *g;
++	unsigned int i, n = pctrl->soc->ngpios;
++	unsigned long flags;
++
++	if (!pctrl->hib_regs)
++		return 0;
++
++	raw_spin_lock_irqsave(&pctrl->lock, flags);
++	for (i = 0; i < n; i++) {
++		if (!gpiochip_line_is_valid(&pctrl->chip, i))
++			continue;
++		g = &pctrl->soc->groups[i];
++		/* output value first, so a pin muxed as output comes up right */
++		msm_writel_io(pctrl->hib_regs[3 * i + 1], pctrl, g);
++		msm_writel_ctl(pctrl->hib_regs[3 * i], pctrl, g);
++		msm_writel_intr_cfg(pctrl->hib_regs[3 * i + 2], pctrl, g);
++	}
++	raw_spin_unlock_irqrestore(&pctrl->lock, flags);
++
++	return 0;
++}
++
++const struct dev_pm_ops msm_pinctrl_hib_pm_ops = {
++	.freeze_noirq	= msm_pinctrl_hib_freeze,
++	.restore_noirq	= msm_pinctrl_hib_restore,
++};
++EXPORT_SYMBOL(msm_pinctrl_hib_pm_ops);
++
+ int msm_pinctrl_probe(struct platform_device *pdev,
+ 		      const struct msm_pinctrl_soc_data *soc_data)
+ {
+diff -ruN a/drivers/pinctrl/qcom/pinctrl-msm.h b/drivers/pinctrl/qcom/pinctrl-msm.h
+--- a/drivers/pinctrl/qcom/pinctrl-msm.h	2026-12-04 05:57:04.070367302 +0100
++++ b/drivers/pinctrl/qcom/pinctrl-msm.h	2026-12-04 05:57:04.080905950 +0100
+@@ -187,6 +187,7 @@
+ };
+ 
+ extern const struct dev_pm_ops msm_pinctrl_dev_pm_ops;
++extern const struct dev_pm_ops msm_pinctrl_hib_pm_ops;
+ 
+ int msm_pinctrl_probe(struct platform_device *pdev,
+ 		      const struct msm_pinctrl_soc_data *soc_data);
+diff -ruN a/drivers/pinctrl/qcom/pinctrl-x1e80100.c b/drivers/pinctrl/qcom/pinctrl-x1e80100.c
+--- a/drivers/pinctrl/qcom/pinctrl-x1e80100.c	2026-12-04 05:57:04.070379335 +0100
++++ b/drivers/pinctrl/qcom/pinctrl-x1e80100.c	2026-12-04 05:57:04.080966184 +0100
+@@ -1856,6 +1856,7 @@
+ 	.driver = {
+ 		.name = "x1e80100-tlmm",
+ 		.of_match_table = x1e80100_pinctrl_of_match,
++		.pm = &msm_pinctrl_hib_pm_ops,
+ 	},
+ 	.probe = x1e80100_pinctrl_probe,
+ };

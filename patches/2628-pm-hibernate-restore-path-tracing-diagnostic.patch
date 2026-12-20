@@ -1,0 +1,500 @@
+From: snapdragon-nix <local@snapdragon-nix>
+Subject: [PATCH] PM: hibernate: TEST restore-path tracing (hib_skip_restore_pm, HIB markers)
+
+Diagnostic only. Adds a framebuffer bar tracer (hib_trace_bar: slot bars painted
+into the nomap EFI GOP framebuffer, visible with IRQs off and across the
+image jump; syscore ops get slots 45+ (suspend) and 28+ (resume)), and pr_emerg HIB markers at every step of the restore
+path (boot kernel: hibernation_restore, resume_target_kernel, arm64
+swsusp_arch_resume; restored kernel: from swsusp_arch_suspend return to
+thaw_processes), hib_mark_delay=<ms> to hold each marker for a camera, and
+hib_skip_restore_pm to keep the boot kernel from quiescing devices and the
+console so the firmware framebuffer stays lit across the jump.
+---
+diff -ruN a/arch/arm64/kernel/hibernate.c b/arch/arm64/kernel/hibernate.c
+--- a/arch/arm64/kernel/hibernate.c	2026-12-03 16:06:55.624682498 +0100
++++ b/arch/arm64/kernel/hibernate.c	2026-12-03 16:18:51.773094003 +0100
+@@ -11,6 +11,7 @@
+  */
+ #define pr_fmt(x) "hibernate: " x
+ #include <linux/cpu.h>
++void hib_trace_bar(unsigned int slot);
+ #include <linux/kvm_host.h>
+ #include <linux/pm.h>
+ #include <linux/sched.h>
+@@ -384,6 +385,9 @@
+ 
+ 		sleep_cpu = -EINVAL;
+ 		__cpu_suspend_exit();
++		hib_trace_bar(41);
++		pr_emerg("HIB[arm64] restored kernel: __cpu_suspend_exit done on cpu %d\n",
++			 smp_processor_id());
+ 
+ 		/*
+ 		 * Just in case the boot kernel did turn the SSBD
+@@ -423,8 +427,13 @@
+ 	 * Create a second copy of just the linear map, and use this when
+ 	 * restoring.
+ 	 */
++	hib_trace_bar(42);
++	pr_emerg("HIB[arm64] boot kernel: swsusp_arch_resume enter, el2_reset_needed=%d sleep_cpu=%d cpu=%d\n",
++		 el2_reset_needed(), sleep_cpu, smp_processor_id());
+ 	rc = trans_pgd_create_copy(&trans_info, &tmp_pg_dir,
+ 				   _PAGE_OFFSET(vabits_actual), PAGE_END);
++	hib_trace_bar(43);
++	pr_emerg("HIB[arm64] boot kernel: trans_pgd_create_copy rc=%d\n", rc);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -464,6 +473,8 @@
+ 	 *
+ 	 * We can skip this step if we booted at EL1, or are running with VHE.
+ 	 */
++	hib_trace_bar(44);
++	pr_emerg("HIB[arm64] boot kernel: safe exec page ready, el2=%d\n", el2_reset_needed());
+ 	if (el2_reset_needed())
+ 		__hyp_set_vectors(el2_vectors);
+ 
+diff -ruN a/drivers/base/power/main.c b/drivers/base/power/main.c
+--- a/drivers/base/power/main.c	2026-12-03 16:29:50.134902893 +0100
++++ b/drivers/base/power/main.c	2026-12-03 16:30:06.622577289 +0100
+@@ -497,6 +497,8 @@
+ 		  usecs / USEC_PER_MSEC, usecs % USEC_PER_MSEC);
+ }
+ 
++void hib_fb_printf(const char *fmt, ...);	/* TEST patch 2628 */
++
+ static int dpm_run_callback(pm_callback_t cb, struct device *dev,
+ 			    pm_message_t state, const char *info)
+ {
+@@ -509,9 +511,12 @@
+ 	calltime = initcall_debug_start(dev, cb);
+ 
+ 	pm_dev_dbg(dev, state, info);
++	hib_fb_printf("+%s%s %s", info ? info : "", dev_name(dev),
++		      dev->driver ? dev->driver->name : "-");	/* TEST 2628 */
+ 	trace_device_pm_callback_start(dev, info, state.event);
+ 	error = cb(dev);
+ 	trace_device_pm_callback_end(dev, error);
++	hib_fb_printf("-%d %s", error, dev_name(dev));	/* TEST 2628 */
+ 	suspend_report_result(dev, cb, error);
+ 
+ 	initcall_debug_report(dev, calltime, cb, error);
+@@ -933,6 +938,7 @@
+ 		}
+ 	}
+ 	mutex_unlock(&dpm_list_mtx);
++	hib_fb_printf("PHASE noirq: sync done, waiting async");
+ 	async_synchronize_full();
+ 	dpm_show_time(starttime, state, 0, "noirq");
+ 	if (READ_ONCE(async_error))
+@@ -950,10 +956,13 @@
+  */
+ void dpm_resume_noirq(pm_message_t state)
+ {
++	hib_fb_printf("PHASE noirq resume devices start");
+ 	dpm_noirq_resume_devices(state);
+-
++	hib_fb_printf("PHASE noirq devices done; resume_device_irqs");
+ 	resume_device_irqs();
++	hib_fb_printf("PHASE device irqs resumed; disarm wake irqs");
+ 	device_wakeup_disarm_wake_irqs();
++	hib_fb_printf("PHASE noirq complete");
+ }
+ 
+ static void async_resume_early(void *data, async_cookie_t cookie);
+@@ -1050,6 +1059,7 @@
+ 	ktime_t starttime = ktime_get();
+ 
+ 	trace_suspend_resume(TPS("dpm_resume_early"), state.event, true);
++	hib_fb_printf("PHASE early resume start");
+ 
+ 	async_error = 0;
+ 	pm_transition = state;
+diff -ruN a/drivers/base/syscore.c b/drivers/base/syscore.c
+--- a/drivers/base/syscore.c	2026-12-03 16:19:13.726540560 +0100
++++ b/drivers/base/syscore.c	2026-12-03 16:19:23.195654566 +0100
+@@ -44,10 +44,13 @@
+  *
+  * This function is executed with one CPU on-line and disabled interrupts.
+  */
++void hib_trace_bar(unsigned int slot);	/* TEST patch 2628 */
++
+ int syscore_suspend(void)
+ {
+ 	struct syscore *syscore;
+ 	int ret = 0;
++	unsigned int hib_i = 0;
+ 
+ 	trace_suspend_resume(TPS("syscore_suspend"), 0, true);
+ 	pm_pr_dbg("Checking wakeup interrupts\n");
+@@ -62,6 +65,9 @@
+ 	list_for_each_entry_reverse(syscore, &syscore_list, node)
+ 		if (syscore->ops->suspend) {
+ 			pm_pr_dbg("Calling %pS\n", syscore->ops->suspend);
++			if (hib_i < 11)
++				hib_trace_bar(45 + hib_i);
++			hib_i++;
+ 			ret = syscore->ops->suspend(syscore->data);
+ 			if (ret)
+ 				goto err_out;
+@@ -93,6 +99,7 @@
+ void syscore_resume(void)
+ {
+ 	struct syscore *syscore;
++	unsigned int hib_i = 0;
+ 
+ 	trace_suspend_resume(TPS("syscore_resume"), 0, true);
+ 	WARN_ONCE(!irqs_disabled(),
+@@ -101,6 +108,9 @@
+ 	list_for_each_entry(syscore, &syscore_list, node)
+ 		if (syscore->ops->resume) {
+ 			pm_pr_dbg("Calling %pS\n", syscore->ops->resume);
++			if (hib_i < 13)
++				hib_trace_bar(28 + hib_i);
++			hib_i++;
+ 			syscore->ops->resume(syscore->data);
+ 			WARN_ONCE(!irqs_disabled(),
+ 				"Interrupts enabled after %pS\n",
+diff -ruN a/kernel/power/hibernate.c b/kernel/power/hibernate.c
+--- a/kernel/power/hibernate.c	2026-12-03 16:05:47.855738388 +0100
++++ b/kernel/power/hibernate.c	2026-12-03 16:29:50.167536842 +0100
+@@ -35,6 +35,7 @@
+ #include <linux/secretmem.h>
+ #include <trace/events/power.h>
+ #include <linux/moduleparam.h>
++#include <linux/delay.h>
+ 
+ /*
+  * TEST-ONLY (patch 2627): skip device/console power management during
+@@ -46,6 +47,160 @@
+ static bool hib_skip_dev_pm;
+ core_param(hib_skip_dev_pm, hib_skip_dev_pm, bool, 0644);
+ 
++/*
++ * TEST-ONLY (patch 2628): restore-path tracing.
++ * hib_skip_restore_pm: in the *boot* kernel, do not quiesce devices or
++ *   suspend the console before jumping into the image, so the firmware
++ *   framebuffer stays lit and the restored kernel's console is visible.
++ * hib_mark_delay: milliseconds to hold after each HIB marker so a camera
++ *   can capture it (sleeps when allowed, so fbdev damage workers can run).
++ */
++static bool hib_skip_restore_pm;
++core_param(hib_skip_restore_pm, hib_skip_restore_pm, bool, 0644);
++static unsigned int hib_mark_delay;
++core_param(hib_mark_delay, hib_mark_delay, uint, 0644);
++
++#include <linux/sysfb.h>
++#include <linux/screen_info.h>
++#include <linux/io.h>
++
++/*
++ * Framebuffer bar tracer: paint a bar per marker slot straight into the EFI
++ * GOP framebuffer (nomap memory, see efi-init.c). Works with IRQs off, on
++ * one CPU, across the image jump and before any device is restored, which
++ * the (deferred-I/O) fbdev console cannot do. Bar = colour block + slot
++ * number in 7-bit binary (white = 1).
++ */
++void hib_trace_bar(unsigned int slot);
++void hib_fb_printf(const char *fmt, ...);
++static u32 *hib_fb;
++static u32 hib_fb_stride, hib_fb_w, hib_fb_h;
++
++/*
++ * Direct-framebuffer text log for the restored kernel (TER16x32 glyphs
++ * drawn straight into GOP memory, synchronous, IRQ-safe, no console core).
++ * Armed right before swsusp_arch_suspend() so the flag is part of the image
++ * and only the restored kernel draws. Circular, 37 lines, "====" marks the
++ * next line to be written.
++ */
++#include <linux/font.h>
++static const struct font_desc *hib_font;
++static bool hib_fbcon_on;
++static unsigned int hib_fb_line;
++static DEFINE_RAW_SPINLOCK(hib_fb_lock);
++#define HIB_TXT_COLS	76
++
++static void hib_fb_putline(unsigned int line, const char *str)
++{
++	const u8 *data = hib_font->data;
++	unsigned int col, r, c, y0 = line * 32;
++	bool end = false;
++
++	if (y0 + 32 > hib_fb_h)
++		return;
++	for (col = 0; col < HIB_TXT_COLS; col++) {
++		unsigned char ch = end ? ' ' : (unsigned char)str[col];
++		const u8 *g;
++
++		if (!ch) {
++			end = true;
++			ch = ' ';
++		}
++		g = data + (size_t)ch * 64;
++		for (r = 0; r < 32; r++) {
++			u32 *row = hib_fb + (size_t)(y0 + r) * hib_fb_stride + col * 16;
++			u16 bits = (g[r * 2] << 8) | g[r * 2 + 1];
++
++			for (c = 0; c < 16; c++)
++				row[c] = bits & (0x8000 >> c) ? 0xffffff : 0x000030;
++		}
++	}
++}
++
++void hib_fb_printf(const char *fmt, ...)
++{
++	static char buf[128];
++	unsigned int lines;
++	unsigned long flags;
++	va_list args;
++
++	if (!hib_fbcon_on || !hib_fb || !hib_font)
++		return;
++	raw_spin_lock_irqsave(&hib_fb_lock, flags);
++	va_start(args, fmt);
++	vsnprintf(buf, sizeof(buf), fmt, args);
++	va_end(args);
++	lines = hib_fb_h / 32;
++	hib_fb_putline(hib_fb_line % lines, buf);
++	hib_fb_putline((hib_fb_line + 1) % lines,
++		       "================================================");
++	hib_fb_line++;
++	wmb();
++	raw_spin_unlock_irqrestore(&hib_fb_lock, flags);
++}
++
++static int __init hib_fb_map(void)
++{
++	struct screen_info *si = &sysfb_primary_display.screen;
++	u64 base = __screen_info_lfb_base(si);
++
++	if (!base || si->lfb_depth != 32 || !si->lfb_linelength)
++		return 0;
++	hib_fb = memremap(base, (size_t)si->lfb_linelength * si->lfb_height,
++			  MEMREMAP_WC);
++	hib_fb_stride = si->lfb_linelength / 4;
++	hib_fb_w = si->lfb_width;
++	hib_fb_h = si->lfb_height;
++	hib_font = find_font("TER16x32");
++	pr_info("HIB fb tracer: base %llx %ux%u stride %u -> %p\n", base,
++		hib_fb_w, hib_fb_h, si->lfb_linelength, hib_fb);
++	return 0;
++}
++late_initcall(hib_fb_map);
++
++void hib_trace_bar(unsigned int slot)
++{
++	static const u32 col[] = { 0xff2020, 0x20ff20, 0x4040ff, 0xffff20,
++				   0xff20ff, 0x20ffff };
++	u32 y, x, x0, y0, bit, c;
++
++	if (!hib_fb || !hib_mark_delay || hib_fb_w < 700)
++		return;
++	/* two columns of 28 slots, right half of the screen */
++	x0 = hib_fb_w - 680 + (slot >= 28 ? 340 : 0);
++	y0 = 16 + (slot % 28) * 42;
++	if (y0 + 34 > hib_fb_h)
++		return;
++	for (y = y0; y < y0 + 34; y++) {
++		u32 *row = hib_fb + (size_t)y * hib_fb_stride;
++
++		for (x = 0; x < 320; x++) {
++			if (x < 60) {
++				c = col[slot % 6];
++			} else {
++				bit = (x - 60) / 37;	/* 7 bits, msb first */
++				c = (slot >> (6 - bit)) & 1 ? 0xffffff : 0x202020;
++				if ((x - 60) % 37 > 31)
++					c = 0;
++			}
++			row[x0 + x] = c;
++		}
++	}
++	wmb();
++}
++
++#define HMARK(slot, fmt, ...) do {					\
++	hib_trace_bar(slot);						\
++	hib_fb_printf("#%d " fmt, slot, ##__VA_ARGS__);			\
++	pr_emerg("HIB#%d[%s:%d] " fmt "\n", slot, __func__, __LINE__, ##__VA_ARGS__); \
++	if (hib_mark_delay) {						\
++		if (irqs_disabled() || in_atomic())			\
++			mdelay(hib_mark_delay);				\
++		else							\
++			msleep(hib_mark_delay);				\
++	}								\
++} while (0)
++
+ #include "power.h"
+ 
+ 
+@@ -370,10 +525,19 @@
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, true);
+ 	pr_info("Test: entering swsusp_arch_suspend (skip_dev_pm=%d)\n",
+ 		hib_skip_dev_pm);
++	/* Arm the restored-kernel fb log; this value is saved in the image. */
++	hib_fb_line = 0;
++	hib_fbcon_on = hib_mark_delay != 0;
+ 	error = swsusp_arch_suspend();
++	if (in_suspend)
++		hib_fbcon_on = false;
+ 	pr_info("Test: swsusp_arch_suspend returned %d\n", error);
+ 	/* Restore control flow magically appears here */
++	if (!in_suspend)
++		HMARK(1, "RESTORED KERNEL ALIVE (swsusp_arch_suspend returned %d after resume)", error);
+ 	restore_processor_state();
++	if (!in_suspend)
++		HMARK(2, "restore_processor_state done");
+ 	trace_suspend_resume(TPS("machine_suspend"), PM_EVENT_HIBERNATE, false);
+ 	if (error)
+ 		pr_err("Error %d creating image\n", error);
+@@ -384,16 +548,28 @@
+ 	}
+ 
+ 	platform_leave(platform_mode);
++	if (!in_suspend)
++		HMARK(3, "platform_leave done");
+ 
+  Power_up:
++	if (!in_suspend)
++		HMARK(4, "syscore_resume start");
+ 	syscore_resume();
++	if (!in_suspend)
++		HMARK(5, "syscore_resume done");
+ 
+  Enable_irqs:
+ 	system_state = SYSTEM_RUNNING;
+ 	local_irq_enable();
++	if (!in_suspend)
++		HMARK(6, "irqs enabled");
+ 
+  Enable_cpus:
++	if (!in_suspend)
++		HMARK(7, "enable secondary cpus start");
+ 	pm_sleep_enable_secondary_cpus();
++	if (!in_suspend)
++		HMARK(8, "enable secondary cpus done (online=%u)", num_online_cpus());
+ 
+ 	/* Allow architectures to do nosmt-specific post-resume dances */
+ 	if (!in_suspend)
+@@ -401,10 +577,14 @@
+ 
+  Platform_finish:
+ 	platform_finish(platform_mode);
++	if (!in_suspend)
++		HMARK(9, "platform_finish done, dpm_resume_start(RESTORE) next");
+ 
+ 	if (!hib_skip_dev_pm)
+ 		dpm_resume_start(in_suspend ?
+ 			(error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE);
++	if (!in_suspend)
++		HMARK(10, "dpm_resume_start(RESTORE) done, error=%d", error);
+ 
+ 	return error;
+ }
+@@ -473,15 +653,23 @@
+ 		swsusp_free();
+ 
+ 	msg = in_suspend ? (error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE;
++	if (!in_suspend)
++		HMARK(11, "dpm_resume(RESTORE) start");
+ 	if (!hib_skip_dev_pm) {
+ 		dpm_resume(msg);
++		if (!in_suspend)
++			HMARK(12, "dpm_resume(RESTORE) done");
+ 
+ 		if (error || !in_suspend)
+ 			pm_restore_gfp_mask();
+ 	}
+ 
+ 	console_resume_all();
++	if (!in_suspend)
++		HMARK(13, "dpm_complete(RESTORE) start");
+ 	dpm_complete(msg);
++	if (!in_suspend)
++		HMARK(14, "dpm_complete(RESTORE) done");
+ 
+  Close:
+ 	platform_end(platform_mode);
+@@ -514,21 +702,27 @@
+ {
+ 	int error;
+ 
+-	error = dpm_suspend_end(PMSG_QUIESCE);
+-	if (error) {
+-		pr_err("Some devices failed to power down, aborting resume\n");
+-		return error;
++	HMARK(15, "boot kernel: resume_target_kernel enter (skip_restore_pm=%d)", hib_skip_restore_pm);
++	if (!hib_skip_restore_pm) {
++		error = dpm_suspend_end(PMSG_QUIESCE);
++		if (error) {
++			pr_err("Some devices failed to power down, aborting resume\n");
++			return error;
++		}
+ 	}
++	HMARK(16, "boot kernel: dpm_suspend_end(QUIESCE) done");
+ 
+ 	error = platform_pre_restore(platform_mode);
+ 	if (error)
+ 		goto Cleanup;
+ 
+ 	cpuidle_pause();
++	HMARK(17, "boot kernel: disabling nonboot cpus");
+ 
+ 	error = hibernate_resume_nonboot_cpu_disable();
+ 	if (error)
+ 		goto Enable_cpus;
++	HMARK(18, "boot kernel: nonboot cpus off (online=%u)", num_online_cpus());
+ 
+ 	local_irq_disable();
+ 	system_state = SYSTEM_SUSPEND;
+@@ -536,11 +730,14 @@
+ 	error = syscore_suspend();
+ 	if (error)
+ 		goto Enable_irqs;
++	HMARK(19, "boot kernel: syscore_suspend done");
+ 
+ 	save_processor_state();
+ 	error = restore_highmem();
+ 	if (!error) {
++		HMARK(20, "boot kernel: JUMPING via swsusp_arch_resume");
+ 		error = swsusp_arch_resume();
++		HMARK(21, "boot kernel: swsusp_arch_resume FAILED %d", error);
+ 		/*
+ 		 * The code below is only ever reached in case of a failure.
+ 		 * Otherwise, execution continues at the place where
+@@ -591,9 +788,15 @@
+ {
+ 	int error;
+ 
++	HMARK(22, "boot kernel: hibernation_restore enter");
+ 	pm_prepare_console();
+-	console_suspend_all();
+-	error = dpm_suspend_start(PMSG_QUIESCE);
++	if (!hib_skip_restore_pm) {
++		console_suspend_all();
++		error = dpm_suspend_start(PMSG_QUIESCE);
++	} else {
++		error = 0;
++	}
++	HMARK(23, "boot kernel: dpm_suspend_start(QUIESCE) returned %d", error);
+ 	if (!error) {
+ 		error = resume_target_kernel(platform_mode);
+ 		/*
+@@ -876,6 +1079,7 @@
+ 		pm_restore_gfp_mask();
+ 	} else {
+ 		pm_pr_dbg("Hibernation image restored successfully.\n");
++		HMARK(24, "restored: back in hibernate(), thawing next");
+ 	}
+ 
+  Free_bitmaps:
+@@ -888,7 +1092,9 @@
+ 		if (!error)
+ 			error = load_image_and_restore();
+ 	}
++	HMARK(25, "thaw_processes start (in_suspend=%d)", in_suspend);
+ 	thaw_processes();
++	HMARK(26, "thaw_processes done");
+ 
+ 	/* Don't bother checking whether freezer_test_done is true */
+ 	freezer_test_done = false;

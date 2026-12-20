@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Run a shell command on the laptop over the ESP serial console (TCP :23) and
+print its output. Assumes a logged-in shell on the console.
+  aspire-run 'uname -a'        [-t seconds]   BRIDGE=ip (default 192.168.50.7)"""
+import os, re, socket, sys, time, uuid
+args = sys.argv[1:]; timeout = 60
+if len(args) >= 2 and args[0] == '-t': timeout = float(args[1]); args = args[2:]
+cmd = ' '.join(args)
+tag = uuid.uuid4().hex[:8]
+s = socket.create_connection((os.environ.get('BRIDGE', '192.168.50.7'), 23), 5)
+s.settimeout(0.3)
+end = time.time() + 1.0                      # swallow the scrollback replay
+while time.time() < end:
+    try:
+        if s.recv(65536): end = time.time() + 0.3
+    except socket.timeout: pass
+def send(line):
+    # the S3 drops bytes if its USB TX buffer overflows: send in small chunks
+    data = line.encode()
+    for i in range(0, len(data), 16):
+        s.sendall(data[i:i + 16]); time.sleep(0.04)
+send("\x15stty -echo cols 250\r"); time.sleep(0.3)
+send(f"echo S{tag}; {cmd}; echo E{tag}$?; stty echo\r")
+buf = b''; end = time.time() + timeout
+while time.time() < end:
+    try: buf += s.recv(65536)
+    except socket.timeout: pass
+    if re.search(rb'\nE' + tag.encode() + rb'\d+', buf): break
+txt = buf.decode(errors='replace')
+txt = re.sub(r'\x1b\][^\x07\x1b]*(\x07|\x1b\\)', '', txt)        # OSC
+txt = re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]', '', txt).replace('\r', '')
+m = re.search(r'S' + tag + r'\n(.*?)\n?E' + tag + r'(\d+)', txt, re.S)
+if not m: print(txt[-4000:]); sys.exit(124)
+print(m.group(1)); sys.exit(int(m.group(2)))

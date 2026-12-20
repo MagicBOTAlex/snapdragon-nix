@@ -1,0 +1,132 @@
+# snapdragon-nix
+
+Linux platform support for the **Qualcomm Snapdragon X1P42100** ("Purwa"),
+as found in the **Acer Aspire 14 AI** (A14-11M) and its 16" sibling.
+
+This flake provides the kernel patches, device tree, firmware wiring,
+out-of-tree drivers and the NixOS platform module. It contains no
+machine-specific accounts or personal configuration — that lives in a
+downstream flake (for example
+[`nixos-botsnap`](https://github.com/MagicBOTAlex/nixos-botsnap)).
+
+The flake follows the [dendritic pattern](https://github.com/mightyiam/dendritic):
+`flake.nix` only wires inputs and imports every file under `modules/`.
+
+## Hardware
+
+The exact unit everything here is developed and tested on:
+[Acer Aspire 14 AI, Snapdragon X1, 32 GB / 1 TB, 14" IPS (Elgiganten 945761)](https://www.elgiganten.dk/product/computer-kontor/computere/barbar-computer/acer-aspire-14-ai-snap-x1321024ips-14-copilot-pc/945761#specifications).
+
+As the machine reports itself:
+
+| | |
+|---|---|
+| Model | Acer Aspire A14-11M (`Aspire 14 AI`, board `Tiguan_SX1`, BIOS V1.11) |
+| SoC | Qualcomm Snapdragon X X1-26-100 (X1P42100, "Purwa"), 8 cores |
+| Memory | 32 GB |
+| Storage | 1 TB NVMe (WD PC SN5000S) |
+| Display | 14" 1920×1200 IPS, 120 Hz, panel CSW MNE007QS3-A |
+| Wi-Fi / Bluetooth | Qualcomm WCN7850 (FastConnect 7800, Wi-Fi 7) |
+
+## What works
+
+All of this was tested on the unit above.
+
+| Area | Status |
+|---|---|
+| Boot (UEFI, systemd-boot) | works |
+| Display: eDP 1920×1200 @ 120 Hz | works |
+| Display: variable refresh | kernel side works (`vrr_capable`, 30–120 Hz), see `docs/features.md` |
+| Brightness / DPMS | works |
+| Audio: speakers, jack, internal mics | works |
+| Wi-Fi (WCN7850) | works |
+| Bluetooth | works |
+| Webcam (OV05C10) + libcamera tuning | works |
+| GPU: Mesa/Adreno, Vulkan, OpenCL | works |
+| Video decode/encode (Iris) | works |
+| NPU / CDSP (FastRPC) at EL1 | works |
+| Suspend (s2idle) | works |
+| Battery, charge limit, AC state | works |
+| EC: fan curve, LEDs, mic-mute key | works |
+| Thermal throttling | works |
+| USB-C, USB-A, USB Ethernet | works |
+| Keyboard, touchpad, lid | works |
+
+Hibernate (S4) is opt-in, see `docs/hibernate.md`. Not supported: the fingerprint
+reader and TPM have no driver here.
+
+## Layout
+
+```
+flake.nix           inputs + import-tree
+modules/
+  kernel.nix        kernel source, patches, config trim
+  dtb.nix           device tree for both board variants
+  otm.nix           out-of-tree kernel modules (EC, HID, battmgr)
+  nixos.nix         flake.nixosModules.aspire14
+aspire14.nix        the NixOS platform module (imports the rest)
+battery.nix …       per-subsystem modules (see docs/features.md)
+patches/            kernel and device-tree patches
+dts/                board device-tree fragments
+pkgs/               out-of-tree drivers and helpers
+camera/             libcamera tuning data
+firmware-option.nix the optional vendor firmware path
+docs/               features, patches, hibernation
+lab/                bring-up workshop: test notes, measurement tools,
+                    ESP32 sketches for the test bench (lab/README.md)
+```
+
+## Usage
+
+```nix
+{
+  inputs.snapdragon.url = "github:MagicBOTAlex/snapdragon-nix";
+
+  # in the host configuration
+  modules = [ inputs.snapdragon.nixosModules.aspire14 ];
+}
+```
+
+On the device the kernel is built **natively for aarch64**; a first build
+takes roughly half an hour, later ones are incremental.
+
+```sh
+nix build .#packages.aarch64-linux.kernel
+nix build .#packages.aarch64-linux.dtb
+```
+
+On an x86_64 machine, **impure** evaluation switches the kernel and the
+out-of-tree modules to a cross compiler (`build-pkgs.nix`), which is much
+faster than building on the device. Copy the result over afterwards:
+
+```sh
+nix build --impure .#packages.aarch64-linux.kernel
+nix copy --no-check-sigs --to ssh-ng://user@device /nix/store/…
+```
+
+The cross-built kernel has a different store path than the native one;
+everything else in the system is the same. Pure evaluation always builds
+natively.
+
+## Optional vendor firmware
+
+Some firmware is not redistributable (Wi-Fi board file, DSP images). Put the
+vendor firmware tree in one directory and point the module at it:
+
+```nix
+{
+  snapdragon.firmware.path = "/path/to/vendor-firmware";
+}
+```
+
+Without it the machine still boots; Wi-Fi falls back to what `linux-firmware`
+provides and the NPU user-space pieces are skipped.
+
+## Documentation
+
+- `docs/features.md` — what each subsystem does and how it was verified
+- `docs/patches.md` — the kernel and device-tree patches
+
+## License
+
+Nix code and patches: MIT. Vendor firmware is not included.

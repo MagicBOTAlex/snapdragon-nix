@@ -1,0 +1,45 @@
+// Low MDP core-clock OPPs for the A14 (T5).
+//
+// DEAD END on the A14's panel — kept as evidence, do not expect a power win.
+// Measured on gen 26: the 60 Hz mode is the panel's DRR timing (same 319.49 MHz
+// pixel clock, vtotal doubled to 2560), so DPU's core-clk request is
+// vtotal*hdisplay*vrefresh*1.04 = 306708480 Hz at BOTH 120 and 60 Hz and the
+// 325 MHz OPP stays selected. The EDID range is 30-120 Hz V, 154-154 kHz H, so
+// the horizontal rate (and therefore hdisplay*hfreq*1.04) is fixed; only a
+// <=1000 px wide mode could reach these OPPs.
+//
+// Why the table below is nevertheless correct if it is ever reused (other panel):
+//  * The clock rates are already implemented by the upstream dispcc driver
+//    (drivers/clk/qcom/dispcc-x1e80100.c, ftbl_disp_cc_mdss_mdp_clk_src):
+//    85714286, 100000000, 150000000, 172000000, 200000000, ... 575000000.
+//    Only the DT OPP table in hamoa.dtsi stops at 200 MHz, so DPU's
+//    dev_pm_opp_set_rate() can never select the lower RCG entries.
+//  * Every added step keeps LOW_SVS (level 64), the exact corner the existing
+//    200 MHz OPP already uses. An RPMh level is a voltage floor and the votes
+//    aggregate with max(), so running a LOWER clock at the SAME corner is
+//    strictly safer than the already-validated 200 MHz point: it cannot
+//    under-voltage MMCX and cannot hang the display.
+//  * A lower corner (MIN_SVS/RET or LOW_SVS_D0..D2) would be a guess, and nothing
+//    on this platform indicates one is safe. The added clock steps follow the
+//    display clock's own RCG frequency table; the corner stays where it is.
+&mdp_opp_table {
+	opp-85714286 {
+		opp-hz = /bits/ 64 <85714286>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+	};
+
+	opp-100000000 {
+		opp-hz = /bits/ 64 <100000000>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+	};
+
+	opp-150000000 {
+		opp-hz = /bits/ 64 <150000000>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+	};
+
+	opp-172000000 {
+		opp-hz = /bits/ 64 <172000000>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+	};
+};
