@@ -18,7 +18,7 @@ A 30 s timelapse of one unattended run, filmed on 2026-12-06:
 
 https://github.com/user-attachments/assets/ef2e8ed3-c2f9-4dd4-afb5-482e60eddaa9
 
-If the player doesn't load, the file is [`docs/media/walkthrough.mp4`](docs/media/walkthrough.mp4).
+Not playing (for example in Firefox)? Open the video directly: [walkthrough.mp4](https://github.com/user-attachments/assets/ef2e8ed3-c2f9-4dd4-afb5-482e60eddaa9) (copy in the repo: [`docs/media/walkthrough.mp4`](docs/media/walkthrough.mp4)).
 
 1. Cold boot to the desktop.
 2. Terminal with fastfetch.
