@@ -1,0 +1,11 @@
+// vreg_l3j_0p8 also supplies the TCSR QREF/refgen reference-clock distribution
+// (upstream x1-asus-vivobook-s15.dtsi lists it as vdda-qrefrpt3/qrefrx3/
+// qreftx0/qreftx1/refgen2-0p9 on &tcsr). The Aspire DT only knows its three
+// PHY consumers: the eDP PHY and both USB high-speed PHYs. At power-off, once
+// the display and both USB controllers have shut down, Linux turned the LDO
+// off, the reference clocks went away under the still-running PCIe/NoC, and
+// the SoC hard-reset before PSCI SYSTEM_OFF was reached, so "poweroff"
+// rebooted (PMIC PON log: PS_HOLD, reset type HARD 0x07). Keep it on.
+&vreg_l3j_0p8 {
+	regulator-always-on;
+};

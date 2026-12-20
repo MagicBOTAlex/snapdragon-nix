@@ -26,6 +26,7 @@ let
       cat ${../dts/aspire14-gic-lpi.dtsi} >> arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
       cat ${../dts/aspire14-ir-cam.dtsi} >> arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
       cat ${../dts/aspire14-pwrkey-quirk.dtsi} >> arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
+      cat ${../dts/aspire14-qref-supply.dtsi} >> arch/arm64/boot/dts/qcom/x1p42100-acer-aspire-14-ai.dts
     '';
     nativeBuildInputs = [ pkgs.dtc pkgs.buildPackages.stdenv.cc ];
     dontConfigure = true;
