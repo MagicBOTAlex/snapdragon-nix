@@ -1,0 +1,111 @@
+From 80c31dd64dddc5525d72200bf075aa00de21a4ad Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Sat, 5 Dec 2026 07:40:00 +0100
+Subject: [PATCH] drm/msm/dpu: charge the core clock per layer mixer
+
+A CRTC that drives its mode through two layer mixers (3D merge) only
+processes hdisplay / 2 pixels per line in each mixer, but
+_dpu_core_perf_calc_clk() charges the full hdisplay * vtotal * fps. On
+the Acer Aspire 14 AI (1920x1200 eDP, one horizontal rate for 60 and
+120 Hz, already on two 960-wide mixers) that asks for 306.7 MHz and
+lands on the 325 MHz OPP at any refresh rate.
+
+Charge each mixer its share of the line and split full-width pipes to
+match in dpu_plane_split(), the same 2:2:1 path used for planes wider
+than max_linewidth. A plane that is not split keeps its full-width
+plane_clk, which still dominates the CRTC clock, so this cannot ask for
+less than a pipe needs. The request drops to 153.4 MHz and the MDP clock
+runs at 172 MHz with no underruns (verified on the panel at 120 Hz with
+the same split forced through the max_core_clk_rate debugfs knob).
+
+msm.dpu_lm_split_clk=0 restores the old behaviour at the next commit.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c | 28 ++++++++++++++++++-
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h |  4 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c     |  9 ++++++
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+index fea173e..49bf959 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -82,6 +82,32 @@ static u64 _dpu_core_perf_calc_bw(const struct dpu_perf_cfg *perf_cfg,
+ 	return crtc_plane_bw;
+ }
+ 
++bool dpu_lm_split_clk = true;
++module_param(dpu_lm_split_clk, bool, 0644);
++MODULE_PARM_DESC(dpu_lm_split_clk,
++	"Charge each layer mixer only its share of the mode width and split full-width planes to match (default: on)");
++
++/**
++ * dpu_core_perf_lm_mode_clk - pixel rate one layer mixer has to process
++ * @mode: display mode
++ * @num_lm: number of layer mixers driving the mode
++ *
++ * Every mixer of a split (3D merge) CRTC processes hdisplay / num_lm pixels
++ * per line, so the core clock only has to cover that share of the line rate.
++ * Planes are split to match in dpu_plane_split(); a plane that is not split
++ * keeps its full-width plane_clk, which then dominates the CRTC clock.
++ */
++u64 dpu_core_perf_lm_mode_clk(const struct drm_display_mode *mode,
++			      unsigned int num_lm)
++{
++	u64 clk = (u64)mode->vtotal * mode->hdisplay * drm_mode_vrefresh(mode);
++
++	if (dpu_lm_split_clk && num_lm > 1)
++		do_div(clk, num_lm);
++
++	return clk;
++}
++
+ /**
+  * _dpu_core_perf_calc_clk() - to calculate clock per crtc
+  * @perf_cfg: performance configuration
+@@ -99,7 +125,7 @@ static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
+ 
+ 	mode = &state->adjusted_mode;
+ 
+-	mode_clk = (u64)mode->vtotal * mode->hdisplay * drm_mode_vrefresh(mode);
++	mode_clk = dpu_core_perf_lm_mode_clk(mode, dpu_crtc_get_num_lm(state));
+ 
+ 	drm_atomic_crtc_for_each_plane(plane, crtc) {
+ 		pstate = to_dpu_plane_state(plane->state);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
+index 3740bc9..77d7dfb 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
+@@ -54,6 +54,10 @@ struct dpu_core_perf {
+ 	u32 fix_core_ab_vote;
+ };
+ 
++extern bool dpu_lm_split_clk;
++u64 dpu_core_perf_lm_mode_clk(const struct drm_display_mode *mode,
++			      unsigned int num_lm);
++
+ u64 dpu_core_perf_adjusted_mode_clk(u64 clk_rate,
+ 				    const struct dpu_perf_cfg *perf_cfg);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 7b92082..ae4b565 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -887,6 +887,15 @@ static int dpu_plane_split(struct drm_plane *plane,
+ 
+ 	/* In non-virtual plane case, one mixer pair is always needed. */
+ 	num_lm = dpu_crtc_get_num_lm(crtc_state);
++
++	/*
++	 * With the core clock charged per mixer (dpu_lm_split_clk), split any
++	 * pipe that is faster than one mixer's share of the line so the core
++	 * clock request can follow.
++	 */
++	if (dpu_lm_split_clk && num_lm > 1)
++		max_mdp_clk_rate = min(max_mdp_clk_rate,
++				       dpu_core_perf_lm_mode_clk(mode, num_lm));
+ 	if (dpu_use_virtual_planes)
+ 		num_stages = (num_lm + 1) / 2;
+ 	else
+-- 
+2.56.0
+

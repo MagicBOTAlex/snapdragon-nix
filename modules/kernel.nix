@@ -46,6 +46,21 @@ let
         patch = ../patches/2626-drm-msm-dpu-runtime-vtotal-vrr-prototype.patch;
       }
       {
+        # Core clock per layer mixer: the 2-mixer eDP mode runs the MDP at 172 MHz, not 325.
+        name = "drm-msm-dpu-lm-split-clk";
+        patch = ../patches/2630-drm-msm-dpu-charge-the-core-clock-per-layer-mixer.patch;
+      }
+      {
+        # Module config blobs: fix the size handling; send calibration to SP/SP_VI.
+        name = "asoc-qcom-audioreach-module-cfg";
+        patch = ../patches/2632-ASoC-qcom-audioreach-fix-module-config-blobs-send-them-to-SP.patch;
+      }
+      {
+        # EXPERIMENT: <DP connector>/force_hpd in debugfs, to train the HDMI bridge with no monitor.
+        name = "drm-msm-dp-force-hpd";
+        patch = ../patches/2655-drm-msm-dp-EXPERIMENTAL-debugfs-force-hpd.patch;
+      }
+      {
         # The connector advertises the panel's 30-120 Hz range (vrr_capable).
         name = "drm-msm-dp-edp-vrr-capable";
         patch = ../patches/2624-drm-msm-dp-publish-eDP-VRR-capability-from-the-EDID-range.patch;

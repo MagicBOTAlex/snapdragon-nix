@@ -1,0 +1,161 @@
+From 6a3bfd304c609331def55fa78bc12da562fe31c3 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Sat, 5 Dec 2026 08:51:39 +0100
+Subject: [PATCH] ASoC: qcom: audioreach: fix module config blobs, send them to
+ SP and SP_VI
+
+The module config private data (SND_SOC_AR_TPLG_MODULE_CFG_TYPE) carries
+its size in bytes, header included. audioreach_get_module_priv_data()
+treated it as a count of 32-bit words: it allocated and copied
+16 + 4 * size bytes, reading past the end of the widget's private data,
+and audioreach_set_module_config() then sent 'size' bytes starting after
+the 16-byte header, i.e. 16 bytes past the blob.
+
+Bounds-check the array against the private data, copy exactly 'size'
+bytes and send only the payload after the header.
+
+GPR sends with rpmsg_trysend(), which does not request a larger glink
+intent from the DSP, so one big in-band APM_CMD_SET_CFG fails with
+-EBUSY before it reaches the DSP. Send the blob in batches of whole
+apm_module_param_data entries of at most 3 KiB each.
+
+The speaker protection modules (SP, SP_VI) are enabled with only their
+operating mode; their static calibration (thermal and excursion model,
+R0/T0) can only come from such a blob. Send it before the operating
+mode when the topology provides one. No shipped topology uses module
+config blobs today, so existing graphs are unchanged.
+---
+ sound/soc/qcom/qdsp6/audioreach.c | 62 +++++++++++++++++++++++++++----
+ sound/soc/qcom/qdsp6/topology.c   | 15 ++++++--
+ 2 files changed, 65 insertions(+), 12 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+index cce0ad3..6a2cf91 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -833,11 +833,16 @@ static int audioreach_gapless_set_media_format(struct q6apm_graph *graph,
+ 					 EARLY_EOS_DELAY_MS);
+ }
+ 
+-static int audioreach_set_module_config(struct q6apm_graph *graph,
+-					const struct audioreach_module *module,
+-					const struct audioreach_module_config *cfg)
++/*
++ * GPR sends with rpmsg_trysend(), which does not ask the DSP for a larger glink
++ * intent, so a big in-band APM_CMD_SET_CFG fails with -EBUSY. Calibration blobs
++ * (speaker protection: ~6 KB) are therefore sent in batches of whole params.
++ */
++#define AUDIOREACH_MODULE_CFG_MAX_PAYLOAD	3072
++
++static int audioreach_send_module_config(struct q6apm_graph *graph,
++					 const void *data, int size)
+ {
+-	int size = le32_to_cpu(module->data->size);
+ 	void *p;
+ 
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(size, APM_CMD_SET_CFG, 0);
+@@ -846,11 +851,47 @@ static int audioreach_set_module_config(struct q6apm_graph *graph,
+ 
+ 	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+ 
+-	memcpy(p, module->data->data, size);
++	memcpy(p, data, size);
+ 
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+ }
+ 
++static int audioreach_set_module_config(struct q6apm_graph *graph,
++					const struct audioreach_module *module,
++					const struct audioreach_module_config *cfg)
++{
++	/* data[] holds an APM_CMD_SET_CFG payload: apm_module_param_data + params */
++	const u8 *data = (const u8 *)module->data->data;
++	int size = le32_to_cpu(module->data->size) - sizeof(*module->data);
++	int start = 0, off = 0, rc;
++
++	if (size <= 0)
++		return 0;
++
++	while (off < size) {
++		const struct apm_module_param_data *pd;
++		int len;
++
++		if (size - off < APM_MODULE_PARAM_DATA_SIZE)
++			return -EINVAL;
++
++		pd = (const struct apm_module_param_data *)(data + off);
++		len = APM_MODULE_PARAM_DATA_SIZE + ALIGN(pd->param_size, 8);
++		if (len > size - off)
++			return -EINVAL;
++
++		if (off > start && off + len - start > AUDIOREACH_MODULE_CFG_MAX_PAYLOAD) {
++			rc = audioreach_send_module_config(graph, data + start, off - start);
++			if (rc)
++				return rc;
++			start = off;
++		}
++		off += len;
++	}
++
++	return audioreach_send_module_config(graph, data + start, off - start);
++}
++
+ static int audioreach_mfc_set_media_format(struct q6apm_graph *graph,
+ 					   const struct audioreach_module *module,
+ 					   const struct audioreach_module_config *cfg)
+@@ -1516,14 +1557,19 @@ int audioreach_set_media_format(struct q6apm_graph *graph,
+ 		rc = audioreach_gapless_set_media_format(graph, module, cfg);
+ 		break;
+ 	case MODULE_ID_SPEAKER_PROTECTION:
+-		rc = audioreach_speaker_protection(graph, module,
+-						   PARAM_ID_SP_OP_MODE_NORMAL);
++		/* static calibration (thermal/excursion model, R0/T0) from the topology */
++		rc = module->data ? audioreach_set_module_config(graph, module, cfg) : 0;
++		if (!rc)
++			rc = audioreach_speaker_protection(graph, module,
++							   PARAM_ID_SP_OP_MODE_NORMAL);
+ 		if (!rc)
+ 			rc = audioreach_module_enable(graph, module, true);
+ 
+ 		break;
+ 	case MODULE_ID_SPEAKER_PROTECTION_VI:
+-		rc = audioreach_speaker_protection_vi(graph, module, cfg);
++		rc = module->data ? audioreach_set_module_config(graph, module, cfg) : 0;
++		if (!rc)
++			rc = audioreach_speaker_protection_vi(graph, module, cfg);
+ 		if (!rc)
+ 			rc = audioreach_module_enable(graph, module, true);
+ 		break;
+diff --git a/sound/soc/qcom/qdsp6/topology.c b/sound/soc/qcom/qdsp6/topology.c
+index faafbc5..f71eee5 100644
+--- a/sound/soc/qcom/qdsp6/topology.c
++++ b/sound/soc/qcom/qdsp6/topology.c
+@@ -316,14 +316,21 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
+ 		mod_array = (struct snd_soc_tplg_vendor_array *)((u8 *)private->array + sz);
+ 		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
+ 			struct audioreach_module_priv_data *pdata;
++			u32 size = le32_to_cpu(mod_array->size);
++
++			/*
++			 * size is the whole array in bytes, header included
++			 * (snd_ar_tokens.h), not a count of data words.
++			 */
++			if (size < sizeof(*pdata) ||
++			    size > le32_to_cpu(private->size) - sz)
++				return ERR_PTR(-EINVAL);
+ 
+-			pdata = kzalloc_flex(*pdata, data,
+-					     le32_to_cpu(mod_array->size));
++			pdata = kzalloc(size, GFP_KERNEL);
+ 			if (!pdata)
+ 				return ERR_PTR(-ENOMEM);
+ 
+-			memcpy(pdata, ((u8 *)private->data + sz), struct_size(pdata, data,
+-						le32_to_cpu(mod_array->size)));
++			memcpy(pdata, (u8 *)private->data + sz, size);
+ 			return pdata;
+ 		}
+ 
+-- 
+2.56.0
+

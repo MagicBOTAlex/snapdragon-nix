@@ -220,7 +220,11 @@ in
     ./battery.nix   # charge limit: upower CHARGE_LIMIT, optional boot default (aspire.battery.chargeLimit)
     ./el2.nix       # opt-in EL2/KVM specialisation (slbounce + qebspil)
     ./hibernate.nix # opt-in hibernation (S4): snapdragon.hibernate.enable, docs/hibernate.md
+    ./iris.nix      # ffmpeg with the V4L2 encoder-input copy fix (720p/1080p h264/hevc_v4l2m2m)
+    ./hdmi-lanes.nix # EXPERIMENT: hdmi-lanes-normal boot entry (HDMI PHY lane order)
   ];
+
+  aspire.hdmiLaneTest.enable = lib.mkDefault true;
 
   # EL2 boot entry: DTB/driver packages come from this flake; the DSP
   # firmware for qebspil is the same optional vendor firmware as above.

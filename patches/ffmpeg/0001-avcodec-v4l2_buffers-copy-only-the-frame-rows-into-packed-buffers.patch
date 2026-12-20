@@ -1,0 +1,108 @@
+From a2d9d4175e7ef6bfe7b82d00dfb499bccfef875a Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Sat, 5 Dec 2026 07:06:02 +0100
+Subject: [PATCH] avcodec/v4l2_buffers: copy only the frame's rows into packed
+ buffers
+
+When the driver pads the height of a single-buffer format, for example
+qcom-iris reporting 1280x736 for a 1280x720 NV12 encoder input, the
+copy used linesize * driver_height for every plane and read past the
+end of the source frame. A rawvideo input frame is exactly
+width * height * 3/2 bytes, so h264_v4l2m2m and hevc_v4l2m2m crashed
+with SIGSEGV at 1280x720 and 1920x1080 (480p is already 32-aligned).
+
+Copy each plane row by row with the source linesize and the driver's
+bytesperline, only for the rows the frame has, and place each plane at
+the offset given by the driver's padded height. This also handles a
+frame linesize that differs from bytesperline.
+---
+ libavcodec/v4l2_buffers.c | 56 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 49 insertions(+), 7 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index f96c267..91b1d0d 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -29,6 +29,7 @@
+ #include <poll.h>
+ #include "libavcodec/avcodec.h"
+ #include "libavutil/attributes.h"
++#include "libavutil/imgutils.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/refstruct.h"
+ #include "v4l2_context.h"
+@@ -395,23 +396,64 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+     }
+ 
+     if (!is_planar_format) {
++        /*
++         * All planes share one V4L2 plane. The driver lays them out with its
++         * own bytesperline and (possibly aligned) height, e.g. 1280x736 for a
++         * 1280x720 NV12 frame. Copy only the rows the frame really has, with
++         * the right stride on each side, and place every plane at the
++         * driver's offset. Copying linesize * driver_height bytes reads past
++         * the end of the source frame when the driver pads the height.
++         */
+         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
++        int bytesperline = V4L2_TYPE_IS_MULTIPLANAR(fmt.type) ?
++                           fmt.fmt.pix_mp.plane_fmt[0].bytesperline :
++                           fmt.fmt.pix.bytesperline;
++        uint8_t *dst = out->plane_info[0].mm_addr;
++        unsigned int length = out->plane_info[0].length;
+         int planes_nb = 0;
+-        int offset = 0;
++        size_t offset = 0;
++
++        if (!desc || out->num_planes < 1)
++            return AVERROR(EINVAL);
++        if (bytesperline <= 0)
++            bytesperline = frame->linesize[0];
+ 
+         for (i = 0; i < desc->nb_components; i++)
+             planes_nb = FFMAX(planes_nb, desc->comp[i].plane + 1);
+ 
+         for (i = 0; i < planes_nb; i++) {
+-            int size, h = height;
++            int h = height, src_h = frame->height;
++            int dst_stride = bytesperline;
++            int row_bytes = av_image_get_linesize(frame->format, frame->width, i);
++
+             if (i == 1 || i == 2) {
+                 h = AV_CEIL_RSHIFT(h, desc->log2_chroma_h);
++                src_h = AV_CEIL_RSHIFT(src_h, desc->log2_chroma_h);
++                if (planes_nb == 3)
++                    dst_stride = AV_CEIL_RSHIFT(bytesperline, desc->log2_chroma_w);
+             }
+-            size = frame->linesize[i] * h;
+-            ret = v4l2_bufref_to_buf(out, 0, frame->data[i], size, offset);
+-            if (ret)
+-                return ret;
+-            offset += size;
++            if (row_bytes < 0)
++                return row_bytes;
++            row_bytes = FFMIN(row_bytes, FFMIN(dst_stride, FFABS(frame->linesize[i])));
++            src_h = FFMIN(src_h, h);
++
++            if (src_h > 0 &&
++                offset + (size_t)dst_stride * (src_h - 1) + row_bytes > length)
++                return AVERROR(EINVAL);
++
++            av_image_copy_plane(dst + offset, dst_stride,
++                                frame->data[i], frame->linesize[i],
++                                row_bytes, src_h);
++            offset += (size_t)dst_stride * h;
++        }
++
++        offset = FFMIN(offset, length);
++        if (V4L2_TYPE_IS_MULTIPLANAR(out->buf.type)) {
++            out->planes[0].bytesused = offset;
++            out->planes[0].length = length;
++        } else {
++            out->buf.bytesused = offset;
++            out->buf.length = length;
+         }
+         return 0;
+     }
+-- 
+2.56.0
+
