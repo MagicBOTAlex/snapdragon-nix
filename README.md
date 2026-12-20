@@ -41,8 +41,8 @@ All of this was tested on the unit above.
 | Audio: speakers, jack, internal mics | works |
 | Wi-Fi (WCN7850) | works |
 | Bluetooth | works |
-| Webcam (OV05C10) + libcamera tuning | works |
-| IR camera (HM1092) + IR illuminator | works as a raw camera: 10-bit mono stream, the IR LED lights while it streams; not yet usable from apps |
+| Webcam (OV05C10) + libcamera tuning | works: PipeWire/libcamera and V4L2 device "Webcam" (YUY2) |
+| IR camera (HM1092) + IR illuminator | works: V4L2 device "IR Camera" (YUY2) and "Built-in IR Camera" in PipeWire; IR LED lit while streaming |
 | GPU: Mesa/Adreno, Vulkan, OpenCL | works |
 | Video decode/encode (Iris) | works; H.264/HEVC encode at 720p and 1080p through the patched `ffmpeg` that `nixos/iris.nix` installs |
 | NPU / CDSP (FastRPC) at EL1 | works |

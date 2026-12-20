@@ -53,8 +53,27 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   IR module rails and only powered while it is lit.
   - Measured in a dark room, maximum exposure and gain: mean frame level 32 without the LED,
     about 160 with it.
-- Not done yet: a normal app-facing IR camera. libcamera lists it, but its SoftISP has no
-  path for the 10-bit mono format, so only the raw media-graph capture works.
+- IR camera for V4L2 apps: run `ir-camera-setup`, then open `/dev/video-ir`. It routes the
+  sensor through CSID1/VFE1, where the CSID unpacks the 10-bit data into 16-bit `Y10`
+  pixels (patch 2563). No CPU conversion happens, and OpenCV's
+  `VideoCapture("/dev/video-ir")` works as is. The webcam can run at the same time.
+  libcamera disables the route when it enumerates cameras (PipeWire does at login), so
+  run the setup right before use.
+- HM1092 analogue gain is linear in 1/16 steps (16 = 1x … 1984 ≈ 124x). The register is
+  `2^coarse × (1 + fine/16)`.
+- libcamera/PipeWire: libcamera is patched with a mono path in the SoftISP
+  (`pkgs/libcamera/softisp-mono-10bit-packed.patch`, CPU and GPU shader), so the IR camera
+  is a normal processed camera, "Built-in IR Camera" in PipeWire. It is shown on the GPU at
+  24 fps.
+  - The patched library is swapped into the closure (`system.replaceDependencies`) instead
+    of rebuilding PipeWire and everything that depends on it.
+- V4L2 devices "Webcam" (1280×720) and "IR Camera" (552×360), YUY2: v4l2loopback fed by
+  v4l2-relayd from libcamera (`nixos/v4l2-cameras.nix`). The camera only runs while an app
+  has the device open.
+  - Any V4L2 application works with them, including Firefox's default camera backend,
+    Chromium and OpenCV.
+  - WirePlumber hides the loopback devices, so PipeWire apps see each camera once, as the
+    libcamera node.
 
 ## GPU
 
