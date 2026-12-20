@@ -75,3 +75,26 @@ Tools: `lab/tools/laptop/vi-silent-check.sh`, `lab/tools/laptop/vi-lowvol-check.
   otherwise.
 - Superseded: the gen 93 stand-in test (SP_VI behind the VA mic DMA) crashed the ADSP; the
   real V/I stream does not.
+
+## EL2 boot entry lost the wsa-vi overlay (2026-12-09)
+
+Since the EL2 specialisation became the daily boot entry, V/I capture never
+worked there: `arecord hw:0,4` EINVAL on every stream (60/60 in two days),
+`spkr-vi-feedback` muted the amps (RX digital 0/81) and card-profile-toggled
+on every playback start (speaker pops, KDE re-detecting the device, SoundWire
+bus clashes/parity errors), and one failed profile restore left the card
+`off` with no sinks. Root cause: the overlay in `speaker-vi.nix` carried
+`filter = "x1p42100-acer-aspire-14-ai.dtb"`; NixOS matches overlay filters as
+substrings of the DTB path, and the EL2 specialisation's DTB is
+`x1p42100-acer-aspire-14-ai-el2.dtb`, so the overlay was silently skipped
+(`lab/tools/laptop/vi-silent-check.sh` STAGE=static catches exactly this:
+no `wsa-vi-dai-link`, `#sound-dai-cells = 0`). The Dec 05 tests ran in the
+default entry where the filter matched.
+
+Fix: drop the overlay filter (each configuration already selects exactly one
+DTB via `hardware.deviceTree.filter`). Hardening in `spkr-vi-feedback.sh`:
+`restart_playback()` verifies/retries the profile restore and never restores
+`off` (falls back to the last live profile); `vi_failed()` backs off between
+hopeless capture restarts instead of hammering the SoundWire bus; at startup
+a missing wsa-vi DT link logs one ERROR and stays inert instead of
+mute+toggle looping forever.

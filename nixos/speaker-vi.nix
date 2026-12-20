@@ -90,9 +90,14 @@ let
   spConfig = {
     hardware.firmware = [ spTopology ];
 
+    # No filter on purpose: each configuration selects exactly one DTB via
+    # hardware.deviceTree.filter (aspire14.nix / el2.nix), and a named filter
+    # silently stops matching when the EL2 specialisation renames its DTB
+    # (x1p42100-acer-aspire-14-ai-el2.dtb) - that is how this overlay went
+    # missing in the EL2 boot entry in Dec 2026 (V/I capture EINVAL forever,
+    # spkr-vi-feedback muting + toggling the card profile on every stream).
     hardware.deviceTree.overlays = [{
       name = "acer-a14-wsa-vi";
-      filter = "x1p42100-acer-aspire-14-ai.dtb";
       dtsFile = ./speaker-vi/x1p42100-acer-aspire-14-ai-wsa-vi.dtso;
     }];
 

@@ -23,6 +23,10 @@
 #    entry, not from the first card pactl lists.
 #  - ensure_speaker_node(): after the warm-up, restart WirePlumber if the warm-up's PCM
 #    use made it miss the speaker sink at session start.
+#  - restart_playback(): verified/retried profile restore, never restore "off";
+#    vi_failed() backs off between hopeless capture restarts; startup stays inert
+#    (one loud ERROR) instead of muting/toggling when the wsa-vi DT overlay is
+#    missing from the booted DTB.
 #  - idle: block on PipeWire events (`pactl subscribe`, IDLE_TIMEOUT fallback) instead of
 #    polling every POLL seconds; POLL only applies while the speakers are on. Sleeps are
 #    `read -t` on a FIFO, not forked `sleep`s.
@@ -80,6 +84,7 @@ playback_key() {
 pid=""
 rpid=""
 key=""
+last_prof=""	# [acer] last live card profile (see restart_playback)
 probe=/run/spkr-vi-probe.raw
 fifo=/run/spkr-vi.fifo
 state=/var/lib/spkr-vi-feedback
@@ -175,10 +180,26 @@ restart_playback() {
 	pcard=$(pa list cards short | sed -n 's/^[0-9]*\t\(alsa_card\.platform-sound\)\t.*/\1/p' | head -n 1)
 	# [acer] profile of this card, not of the first card listed
 	prof=$(pa list cards | awk -v c="$pcard" '/^[[:space:]]*Name: /{n=($2==c)} n && /^[[:space:]]*Active Profile: /{sub(/^[[:space:]]*Active Profile: /,""); print; exit}')
-	[ -n "$pcard" ] && [ -n "$prof" ] || { echo "no PipeWire card to restart"; return; }
+	# [acer] Never "restore" to off: if an earlier restart died mid-toggle the
+	# active profile is off and there is nothing to restart from; fall back to
+	# the last profile that was actually live.
+	if [ -n "$prof" ] && [ "$prof" != off ]; then last_prof="$prof"; fi
+	prof=${last_prof:-$prof}
+	[ -n "$pcard" ] && [ -n "$prof" ] && [ "$prof" != off ] || { echo "no PipeWire card to restart"; return; }
 	echo "restarting speaker playback (card profile off for 5 s as $user)"
 	pa set-card-profile "$pcard" off && sleep 5
-	pa set-card-profile "$pcard" "$prof"
+	# [acer] Verify the restore: pactl can fail with "Protocol error" while
+	# WirePlumber is still reconfiguring after the toggle; retry instead of
+	# leaving the card profiled off (no sinks) until someone notices.
+	cur=""
+	for i in 1 2 3 4 5 6; do
+		pa set-card-profile "$pcard" "$prof" 2>/dev/null || true
+		cur=$(pa list cards | awk -v c="$pcard" '/^[[:space:]]*Name: /{n=($2==c)} n && /^[[:space:]]*Active Profile: /{sub(/^[[:space:]]*Active Profile: /,""); print; exit}')
+		[ "$cur" = "$prof" ] && break
+		echo "playback restart: restore attempt $i left profile '$cur', retrying"
+		sleep 3
+	done
+	[ "$cur" = "$prof" ] || echo "ERROR: speaker playback restart failed, card profile is '$cur'"
 }
 
 # No V/I data: restart the capture once, then mute and restart the playback, keep retrying
@@ -193,6 +214,11 @@ vi_failed() {
 		stop_vi
 		start_vi
 	fi
+	# [acer] Back off between hopeless restarts: arecord exits at once on EINVAL
+	# and a tight loop hammers the SoundWire bus (bus clashes, parity errors)
+	# far worse than the failure it is trying to fix. fd 4 is the idle FIFO.
+	delay=$retries; [ $delay -gt 10 ] && delay=10
+	read -r -t "$delay" _ <&4 || true
 }
 
 # Called every second while V/I runs
@@ -295,6 +321,18 @@ idle_wait() {
 }
 
 trap 'stop_vi; [ -n "$events_pid" ] && kill "$events_pid" 2>/dev/null; exit 0' INT TERM
+
+# [acer] Without the wsa-vi DT overlay (speaker-vi.nix) the WSA VI Capture DAI
+# link does not exist: hw:0,4 opens always EINVAL, and the mute + card-profile
+# toggle recovery would pop the speakers and make KDE re-detect the card on
+# every playback start, forever (Dec 2026: the EL2 specialisation's DTB rename
+# silently unmatched the overlay filter). Detect that once, log loudly, and
+# stay inert: the kernel gain caps and the limiter still apply, only the live
+# V/I protection is missing.
+if [ ! -e /proc/device-tree/sound/wsa-vi-dai-link ]; then
+	echo "ERROR: /proc/device-tree/sound/wsa-vi-dai-link missing: the acer-a14-wsa-vi DT overlay is not applied to the booted DTB; speakers run without V/I feedback protection"
+	while :; do idle_wait; done
+fi
 
 setup_mixers
 warm_up
