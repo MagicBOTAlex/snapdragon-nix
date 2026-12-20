@@ -26,6 +26,12 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
 - DMIC capture (deck array and the lid pair).
 - A high-pass/limiter sink protects the speakers, and an echo-cancel + noise
   suppression virtual source is offered for calls.
+- After hibernation, speakers and mic both work. Tested by playing a 1 kHz tone through the
+  speakers and recording it with the internal mic, before and after a restore.
+- The speaker-protection helper's boot-time warm-up can collide with WirePlumber opening the
+  speaker ("Device or resource busy"). The speaker sink was then missing until WirePlumber
+  restarted, so the helper now checks for it after the warm-up and restarts WirePlumber if
+  needed.
 - DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`: in the normal system
   with `aspire.speakerVi.asDefault`, else the `spk-protect` boot entry), ported from
   [x1e-speakers](https://github.com/justririll/x1e-speakers) by Kirill Mitrofanov
@@ -112,6 +118,17 @@ Per subsystem, with what was verified on the Acer Aspire 14 AI.
   its GDSC and clocks go off after 5 s, and a card access wakes it. The external USB-A and
   USB-C controllers stay `on`: suspended, they missed a plug-in.
 - `npu-load` runs `npu-profile -q`, which keeps one journal line per second out of the log.
+- The QMP combo PHYs use runtime PM `auto`. Patch 2656 lets the aux bridge child suspend,
+  so an unused PHY's GDSC (`gcc_usb_2_phy_gdsc`) powers off. The USB-C PHYs stay on while
+  their controllers hold them.
+- The speaker-protection helper waits for PipeWire events while the speakers are idle,
+  instead of polling every 0.2 s: about 0.1 % CPU instead of 5.7 %, and no idle wakeups.
+- `pd_ignore_unused` / `clk_ignore_unused` (set by the upstream module) were tested off:
+  everything works, including s2idle with DRIPS. No clock or domain is kept on by them, so
+  they stay.
+- RTC: the clock works, but there is no wake alarm. The alarm belongs to the ADSP: the DT
+  says `qcom,no-alarm`, and without it the SPMI arbiter refuses the alarm interrupt (-EPERM).
+  `rtcwake` and suspend-then-hibernate cannot work.
 
 ## Hibernate
 

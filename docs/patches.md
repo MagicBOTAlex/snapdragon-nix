@@ -15,6 +15,7 @@ tested on the Acer Aspire 14 AI.
 | `2561-media-qcom-camss-Add-support-for-X1P42100-CAMSS` | CAMSS resources for this SoC. |
 | `2562-media-i2c-hm1092-Add-Himax-HM1092-mono-NIR-sensor-driver` | IR camera sensor driver (v5 by Ramshouriesh R); local additions: chip-ID log, the IR illuminator lit while streaming (`ir_led`), HFLIP/VFLIP, linear analogue gain. |
 | `2563-media-qcom-camss-unpacked-Y10-and-S_FMT-following-the-pipeline` | CSID 680 unpacks RAW10 to 16-bit `Y10` on the RDI path; the video node adopts the routed size/format on S_FMT, so plain V4L2/OpenCV users work. |
+| `2656-drm-bridge-aux-bridge-enable-runtime-PM` | The aux bridge (child of the QMP combo PHYs and Type-C muxes) sat in the PHY's power domain without runtime PM, so the GDSC never powered off. |
 | `2570-power-supply-qcom_battmgr-Fix-disabling-the-charge-l` | Charge limit can be turned off again. |
 | `2571-power-supply-qcom_battmgr-Report-capacity-on-X1E8010` | Reports battery capacity. |
 | `2631-ASoC-qcom-q6dsp-lpass-clocks-set-drvdata-before-registering` | Fixes a NULL dereference in the q6dsp clock driver when the ADSP restarts. |
