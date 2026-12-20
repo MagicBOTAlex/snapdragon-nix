@@ -75,6 +75,12 @@ in
   # woke after 0.2 s from PDC 50 and never reached the hibernate step). The "bind" uevent comes
   # after probe, so the udev rule wins whichever order they run in.
   systemd.tmpfiles.rules = [ "w /sys/bus/platform/devices/a200000.usb/power/wakeup - - - - disabled" ];
+
+  # Timed wake from s2idle: rtc-pm8xxx has no alarm (the ADSP owns it), so systemd refuses
+  # suspend-then-hibernate ("Sleep verb ... not supported": no CLOCK_BOOTTIME_ALARM) and rtcwake
+  # fails. rtc-cntp (pkgs/rtc-cntp) puts an RTC alarm on the CPU's physical timer, which wakes
+  # s2idle; alarmtimer adopts it.
+  boot.kernelModules = [ "rtc-cntp" ];
   services.udev.extraRules = ''
     ACTION=="bind", SUBSYSTEM=="platform", KERNEL=="a200000.usb", ATTR{power/wakeup}="disabled"
   '';

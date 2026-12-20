@@ -10,6 +10,7 @@ let
   hidKbd = pkgs.callPackage ../pkgs/hid-acer-aspire-kbd { inherit kernel; };
   battmgr = pkgs.callPackage ../pkgs/qcom-battmgr { inherit kernel; };
   lm3644 = pkgs.callPackage ../pkgs/leds-lm3644 { inherit kernel; };
+  rtcCntp = pkgs.callPackage ../pkgs/rtc-cntp { inherit kernel; };
 in
 {
   flake.packages.${system} = {
@@ -17,5 +18,6 @@ in
     hid-acer-aspire-kbd = hidKbd;
     qcom-battmgr = battmgr;
     leds-lm3644 = lm3644;
+    rtc-cntp = rtcCntp;
   };
 }
