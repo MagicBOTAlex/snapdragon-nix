@@ -1,0 +1,211 @@
+diff -ruN a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -97,6 +97,7 @@
+ 	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 10 bpp packed */
+ 	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsMono10PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 12 bpp packed */
+ 	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
+diff -ruN a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -202,6 +202,10 @@
+ 	#define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
+ 
+ 	float C = texture2D(tex_y, center_bytes).r;
++#if defined(MONO)
++	/* Monochrome sensor: no colour filter array to interpolate */
++	rgb = vec3(C);
++#else
+ 	vec4 patterns = vec4(
+ 		fetch(center_bytes.x, ycoords[0]),	/* A0: (0,-1) */
+ 		fetch(xcoords[0], center_bytes.y),	/* B0: (-1,0) */
+@@ -225,6 +229,7 @@
+ 		(even_row ?
+ 			vec3(patterns.y, C, patterns.x) :
+ 			vec3(patterns.wz, C));
++#endif
+ 
+ 	/*
+ 	 * \todo: Black level normalising, AWB and digital gain could be
+diff -ruN a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -351,6 +351,26 @@
+ 	}
+ }
+ 
++/*
++ * Monochrome (no colour filter array): every pixel becomes a grey RGB pixel.
++ * The 8 most significant bits of each 10-bit value are used, as for the
++ * packed Bayer formats; the 5th byte of each 4-pixel group is skipped.
++ */
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayer10P_MONO_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	const int widthInBytes = window_.width * 5 / 4;
++	const uint8_t *curr = src[1];
++
++	for (int x = 0; x < widthInBytes;) {
++		STORE_PIXEL(curr[x], curr[x], curr[x])
++		STORE_PIXEL(curr[x], curr[x], curr[x])
++		STORE_PIXEL(curr[x], curr[x], curr[x])
++		STORE_PIXEL(curr[x], curr[x], curr[x])
++		x++;
++	}
++}
++
+ template<bool addAlphaByte, bool ccmEnabled>
+ void DebayerCpu::debayer12P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
+ {
+@@ -459,6 +479,16 @@
+ 		return 0;
+ 	}
+ 
++	if (bayerFormat.bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::CSI2 &&
++	    bayerFormat.order == BayerFormat::MONO) {
++		config.bpp = 10;
++		config.patternSize.width = 4; /* 5 bytes per *4* pixels */
++		config.patternSize.height = 2;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
+ 	if (bayerFormat.bitDepth == 12 &&
+ 	    bayerFormat.packing == BayerFormat::Packing::CSI2 &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+@@ -542,6 +572,31 @@
+ 		return -EINVAL;
+ 	};
+ 
++	/* Monochrome: R = G = B, so RGB and BGR outputs are the same. */
++	if (bayerFormat.order == BayerFormat::MONO) {
++		switch (outputFormat) {
++		case formats::XRGB8888:
++		case formats::ARGB8888:
++		case formats::XBGR8888:
++		case formats::ABGR8888:
++			addAlphaByte = true;
++			break;
++		case formats::RGB888:
++		case formats::BGR888:
++			break;
++		default:
++			return invalidFmt();
++		}
++
++		if (bayerFormat.bitDepth == 10 &&
++		    bayerFormat.packing == BayerFormat::Packing::CSI2) {
++			SET_DEBAYER_METHODS(debayer10P_MONO_BGR888, debayer10P_MONO_BGR888)
++			return 0;
++		}
++
++		return invalidFmt();
++	}
++
+ 	switch (outputFormat) {
+ 	case formats::XRGB8888:
+ 	case formats::ARGB8888:
+diff -ruN a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -105,6 +105,8 @@
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>
++	void debayer10P_MONO_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_GBGB_BGR888(uint8_t *dst, const uint8_t *src[]);
+diff -ruN a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -80,6 +80,16 @@
+ 		return 0;
+ 	}
+ 
++	if (bayerFormat.bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::CSI2 &&
++	    bayerFormat.order == BayerFormat::MONO) {
++		config.bpp = 10;
++		config.patternSize.width = 4; /* 5 bytes per *4* pixels */
++		config.patternSize.height = 2;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
+ 	if (bayerFormat.bitDepth == 12 &&
+ 	    bayerFormat.packing == BayerFormat::Packing::CSI2 &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+@@ -200,6 +210,7 @@
+ 	case libcamera::formats::SRGGB8:
+ 	case libcamera::formats::SRGGB10_CSI2P:
+ 	case libcamera::formats::SRGGB12_CSI2P:
++	case libcamera::formats::R10_CSI2P:	/* monochrome, unused */
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 0.0;
+ 		break;
+@@ -233,6 +244,14 @@
+ 			shaderStridePixels_ = width_;
+ 		}
+ 		break;
++	case libcamera::formats::R10_CSI2P:
++		/* Monochrome sensor: no demosaic, every pixel is grey */
++		egl_.pushEnv(shaderEnv, "#define RAW10P");
++		egl_.pushEnv(shaderEnv, "#define MONO");
++		fragmentShaderData = bayer_1x_packed_frag;
++		vertexShaderData = identity_vert;
++		shaderStridePixels_ = width_;
++		break;
+ 	case libcamera::formats::SBGGR12_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
+ 	case libcamera::formats::SGRBG12_CSI2P:
+diff -ruN a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -297,6 +297,27 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
++void SwStatsCpu::statsMono10PLine0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
++	const uint8_t *src1 = src[2] + window_.x * 5 / 4;
++	const unsigned int widthInBytes = window_.width * 5 / 4;
++
++	SWSTATS_START_LINE_STATS(uint8_t)
++
++	/* x += 5 sample every other 2x2 block, grey = mean of the block */
++	for (unsigned int x = 0; x < widthInBytes; x += 5) {
++		g = (src0[x] + src0[x + 1] + src1[x] + src1[x + 1]) / 4;
++		g2 = g;
++		r = g;
++		b = g;
++		/* Data is already 8 bits, divide by 1 */
++		SWSTATS_ACCUMULATE_LINE_STATS(1)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
+ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+@@ -510,6 +531,12 @@
+ 		processFrame_ = &SwStatsCpu::processBayerFrame2;
+ 
+ 		switch (bayerFormat.order) {
++		case BayerFormat::MONO:
++			if (bitDepth != 10)
++				break;
++			stats0_ = &SwStatsCpu::statsMono10PLine0;
++			swapLines_ = false;
++			return 0;
+ 		case BayerFormat::BGGR:
+ 		case BayerFormat::GRBG:
+ 			stats0_ = (bitDepth == 10) ? &SwStatsCpu::statsBGGR10PLine0 : &SwStatsCpu::statsBGGR12PLine0;

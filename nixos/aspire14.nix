@@ -217,6 +217,7 @@ in
     ./hid-kbd.nix   # mic-mute key + mic/airplane LEDs (hid-acer-aspire-kbd)
     ./camtune.nix  # libcamera SoftISP tuning file for the OV05C10 webcam, notes/camtune.md
     ./ir-camera.nix  # IR camera as /dev/video-ir (Y10) + ir-camera-setup
+    ./libcamera-mono.nix  # libcamera SoftISP mono path: IR camera for PipeWire/browsers
     ./suspend.nix   # s2idle default + ramoops/systemd-pstore crash logs, notes/suspend.md
     ./battery.nix   # charge limit: upower CHARGE_LIMIT, optional boot default (aspire.battery.chargeLimit)
     ./el2.nix       # opt-in EL2/KVM specialisation (slbounce + qebspil)
