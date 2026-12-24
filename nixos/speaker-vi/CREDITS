@@ -22,3 +22,6 @@ tplg-pcms.py                                ours                                
 Kernel patches used with this (kernel/0001-0007, 0010 of upstream): From: Kirill Mitrofanov
 <kmitrqq@gmail.com>, Co-Authored-By: Claude Opus 5.5; no Signed-off-by lines. Keep the From:
 headers when carrying them in patches/.
+
+cleanroom/                               ours, using public upstream topology m4  BSD-3 / GPL-2.0-only
+                                        + independently measured speaker data
