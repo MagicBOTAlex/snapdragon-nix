@@ -227,6 +227,24 @@
       dropWhen = "in the kernel source";
       why = "The battery's model name had a control character; udev dropped its events and upower's charge-limit match failed.";
     }
+    {
+      name = "power-supply-qcom-battmgr-online-and-full";
+      file = ./2573-power-supply-qcom_battmgr-Notify-charger-supplies-of-online-changes-and-report-full-batteries.patch;
+      group = "battery";
+      where = "module:qcom-battmgr";
+      upstream = "local";
+      dropWhen = "in the kernel source";
+      why = "Userspace was not told when the charger went online/offline, and a full battery on external power read as Not charging.";
+    }
+    {
+      name = "power-supply-qcom-battmgr-frozen-capacity";
+      file = ./2574-power-supply-qcom_battmgr-Recover-from-a-frozen-battery-capacity.patch;
+      group = "battery";
+      where = "module:qcom-battmgr";
+      upstream = "local";
+      dropWhen = "the ADSP battery firmware no longer returns a frozen capacity";
+      why = "ADSP charger_pd can pin energy_now/capacity while charging; the driver integrates power until the firmware refreshes.";
+    }
   ]
   # Hibernation (S4) fixes, see docs/hibernate.md. Each one is a no-op
   # outside hibernation except 2638, which only takes effect with the

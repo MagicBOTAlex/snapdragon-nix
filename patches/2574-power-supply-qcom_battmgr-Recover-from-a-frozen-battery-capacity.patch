@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhen@deprived.dev>
+Date: Thu, 24 Dec 2026 18:50:00 +0100
+Subject: [PATCH 2574/2574] power: supply: qcom_battmgr: recover from a frozen battery capacity
+
+The ADSP charger_pd firmware can keep returning a cached battery status
+with a pinned remaining capacity while rate, voltage and temperature
+continue to update (seen after a cold boot at 10 %: 58 Wh charged, energy_now
+stayed at 7.198 Wh for 90 minutes). Track the raw capacity and integrate
+the reported battery power while it is frozen, so capacity/percent keep
+moving while charging until the firmware updates again. A warning is logged
+when the fallback engages.
+
+---
+ drivers/power/supply/qcom_battmgr.c | 136 ++++++++++++++++++++++++++++++++++------------------
+ 1 file changed, 99 insertions(+), 37 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 7715691..07cabf8 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -7,6 +7,7 @@
+ #include <linux/auxiliary_bus.h>
+ #include <linux/ctype.h>
+ #include <linux/devm-helpers.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+@@ -341,6 +342,21 @@ struct qcom_battmgr {
+ 	 * firmware, as it then stops responding.
+ 	 */
+ 	struct mutex lock;
++
++	/*
++	 * Battery capacity freeze recovery. The ADSP charger firmware has been
++	 * observed returning a cached status reply with a frozen remaining
++	 * capacity while rate, voltage and temperature keep updating. Track
++	 * the raw capacity and integrate power while it is pinned, so the
++	 * reported capacity still moves until the firmware recovers.
++	 */
++	bool raw_capacity_seen;
++	unsigned int raw_capacity_mwh;
++	unsigned int last_power_now;
++	unsigned long long stale_energy_uws;
++	unsigned long capacity_changed_jiffies;
++	unsigned long last_status_jiffies;
++	bool capacity_synthetic;
+ };
+ 
+ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t len)
+@@ -1364,44 +1380,90 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
+ 			return;
+ 		}
+ 
+-		battmgr->status.capacity = le32_to_cpu(resp->status.capacity) * 1000;
+-		battmgr->status.power_now = le32_to_cpu(resp->status.rate) * 1000;
+-		battmgr->status.voltage_now = le32_to_cpu(resp->status.battery_voltage) * 1000;
+-		battmgr->status.temperature = qcom_battmgr_sc8280xp_convert_temp(le32_to_cpu(resp->status.temperature));
+-
+-		state = le32_to_cpu(resp->status.battery_state);
+-		power_state = le32_to_cpu(resp->status.power_state);
+-		if (state & BIT(0))
+-			battmgr->status.status = POWER_SUPPLY_STATUS_DISCHARGING;
+-		else if (state & BIT(1))
+-			battmgr->status.status = POWER_SUPPLY_STATUS_CHARGING;
+-		else if ((power_state & BIT(0)) &&
+-			 battmgr->info.last_full_capacity &&
+-			 battmgr->status.capacity >= battmgr->info.last_full_capacity)
+-			battmgr->status.status = POWER_SUPPLY_STATUS_FULL;
+-		else
+-			battmgr->status.status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+-
+-		source = le32_to_cpu(resp->status.charging_source);
+-		qcom_battmgr_sc8280xp_set_online(battmgr->ac_psy, &battmgr->ac.online,
+-						 source == BATTMGR_CHARGING_SOURCE_AC);
+-		qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
+-						 source == BATTMGR_CHARGING_SOURCE_USB);
+-		qcom_battmgr_sc8280xp_set_online(battmgr->wls_psy, &battmgr->wireless.online,
+-						 source == BATTMGR_CHARGING_SOURCE_WIRELESS);
++		{
++			unsigned int raw_mwh = le32_to_cpu(resp->status.capacity);
++			unsigned long now = jiffies;
++
++			battmgr->status.capacity = raw_mwh * 1000;
++			battmgr->status.power_now = le32_to_cpu(resp->status.rate) * 1000;
++			battmgr->status.voltage_now = le32_to_cpu(resp->status.battery_voltage) * 1000;
++			battmgr->status.temperature = qcom_battmgr_sc8280xp_convert_temp(le32_to_cpu(resp->status.temperature));
++
++			state = le32_to_cpu(resp->status.battery_state);
++			power_state = le32_to_cpu(resp->status.power_state);
++			if (state & BIT(0))
++				battmgr->status.status = POWER_SUPPLY_STATUS_DISCHARGING;
++			else if (state & BIT(1))
++				battmgr->status.status = POWER_SUPPLY_STATUS_CHARGING;
++			else if ((power_state & BIT(0)) &&
++				 battmgr->info.last_full_capacity &&
++				 battmgr->status.capacity >= battmgr->info.last_full_capacity)
++				battmgr->status.status = POWER_SUPPLY_STATUS_FULL;
++			else
++				battmgr->status.status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++
++			source = le32_to_cpu(resp->status.charging_source);
++			qcom_battmgr_sc8280xp_set_online(battmgr->ac_psy, &battmgr->ac.online,
++							 source == BATTMGR_CHARGING_SOURCE_AC);
++			qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
++							 source == BATTMGR_CHARGING_SOURCE_USB);
++			qcom_battmgr_sc8280xp_set_online(battmgr->wls_psy, &battmgr->wireless.online,
++							 source == BATTMGR_CHARGING_SOURCE_WIRELESS);
++
++			if (!battmgr->raw_capacity_seen ||
++			    raw_mwh != battmgr->raw_capacity_mwh ||
++			    battmgr->status.status == POWER_SUPPLY_STATUS_DISCHARGING) {
++				battmgr->raw_capacity_seen = true;
++				battmgr->raw_capacity_mwh = raw_mwh;
++				battmgr->capacity_changed_jiffies = now;
++				battmgr->stale_energy_uws = 0;
++				battmgr->capacity_synthetic = false;
++			} else if (battmgr->last_status_jiffies &&
++				   time_after(now, battmgr->last_status_jiffies)) {
++				unsigned long dt = now - battmgr->last_status_jiffies;
++
++				if (battmgr->status.status == POWER_SUPPLY_STATUS_CHARGING &&
++				    battmgr->status.power_now > 500000) {
++					u64 prev = battmgr->last_power_now;
++					u64 cur = battmgr->status.power_now;
++					u64 avg = prev ? (prev + cur) / 2 : cur;
++
++					battmgr->stale_energy_uws += avg * dt / HZ;
++				}
++
++				if (time_after_eq(now, battmgr->capacity_changed_jiffies +
++						  msecs_to_jiffies(120000)) &&
++				    battmgr->stale_energy_uws >= 3600) {
++					u64 synth = (u64)raw_mwh * 1000 +
++						    battmgr->stale_energy_uws / 3600;
++
++					if (battmgr->info.last_full_capacity &&
++					    synth > battmgr->info.last_full_capacity)
++						synth = battmgr->info.last_full_capacity;
++					battmgr->status.capacity = (unsigned int)synth;
++					if (!battmgr->capacity_synthetic) {
++						battmgr->capacity_synthetic = true;
++						dev_warn_ratelimited(battmgr->dev,
++							"firmware battery capacity stuck at %u mWh while charging; reporting integrated capacity %u mWh\n",
++							raw_mwh,
++							battmgr->status.capacity / 1000);
++					}
++				}
++			}
++			battmgr->last_status_jiffies = now;
++			battmgr->last_power_now = battmgr->status.power_now;
++		}
++
+ 		if (battmgr->info.last_full_capacity != 0) {
+-			/*
+-			 * 100 * battmgr->status.capacity can overflow a 32bit
+-			 * unsigned integer. FW readings are in m{W/A}h, which
+-			 * are multiplied by 1000 converting them to u{W/A}h,
+-			 * the format the power_supply API expects.
+-			 * To avoid overflow use the original value for dividend
+-			 * and convert the divider back to m{W/A}h, which can be
+-			 * done without any loss of precision.
+-			 */
+-			battmgr->status.percent =
+-				(100 * le32_to_cpu(resp->status.capacity)) /
+-				(battmgr->info.last_full_capacity / 1000);
++			unsigned int cap_mwh = battmgr->status.capacity / 1000;
++
++			/* clamp rounding overshoot at the top */
++			if (cap_mwh * 100 / (battmgr->info.last_full_capacity / 1000) > 100)
++				battmgr->status.percent = 100;
++			else
++				battmgr->status.percent =
++					(100 * cap_mwh) /
++					(battmgr->info.last_full_capacity / 1000);
+ 		} else {
+ 			/*
+ 			 * Let the sysfs handler know no data is available at
+-- 
+2.56.1
+
