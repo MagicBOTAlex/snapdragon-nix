@@ -179,7 +179,12 @@ in
     services.pipewire.wireplumber.extraConfig."53-aspire-mic-raw" = {
       "monitor.alsa.rules" = [{
         matches = [{ "node.name" = rawMic; }];
-        actions.update-props = { "node.description" = "Internal microphones (raw)"; };
+        actions.update-props = {
+          "node.description" = "Internal microphones (raw)";
+          # ALSA has no channel map for the 3-channel VA capture, so PipeWire
+          # would expose AUX0/AUX1/AUX2 and drop the third channel on remix.
+          "audio.position" = [ "FL" "FR" "FC" ];
+        };
       }];
     };
   };
