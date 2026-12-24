@@ -49,6 +49,7 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | Group | Patches | What stops working without it |
 |---|---|---|
 | `display` | 2621, 2626, 2630, 2624 | eDP runs at 6 bpc until the first modeset; no VRR (`vrr_capable` and the runtime vtotal update); the MDP core clock goes back to 325 MHz in the 2-mixer eDP mode. |
+| `audio` | 2674 | 3-channel VA capture channel map (the three internal mics). Without it 3-channel capture is rejected by the DSP. |
 | `audio-vi` | 2661-2667 | DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`); the speakers fall back to the plain limiter sink. |
 | `experimental` | 2655 | The `force_hpd` debugfs file for HDMI bring-up. Nothing in normal use. |
 | `pinctrl` | 2622 | Reading `pinmux-pins` in debugfs oopses again. |
@@ -163,7 +164,7 @@ the build.
 |---|---|---|
 | `pkgs/msm` | 2621, 2624, 2626, 2630 (display), 2641 (hibernate), 2655 (experimental) | `msm` (also in the initrd) |
 | `pkgs/aux-bridge` | 2656 (usb-pm) | `aux-bridge` (also in the initrd) |
-| `pkgs/qcom-audio` | 2661-2667 (audio-vi, Kirill Mitrofanov), 2631, 2643, 2644, 2646, 2648 (hibernate) | `snd-soc-wsa884x`, `snd-soc-wcd938x`, `snd-q6apm`, `q6apm-dai`, `snd-q6dsp-common`, `soundwire-qcom` |
+| `pkgs/qcom-audio` | 2674 (audio), 2661-2667 (audio-vi, Kirill Mitrofanov), 2631, 2643, 2644, 2646, 2648 (hibernate) | `snd-soc-wsa884x`, `snd-soc-wcd938x`, `snd-q6apm`, `q6apm-dai`, `snd-q6dsp-common`, `soundwire-qcom` |
 | `pkgs/qcom-camss` | 2561, 2563 (camera) | `qcom-camss` |
 | `pkgs/qcom-battmgr` | 2570, 2571, 2572 (battery) | `qcom_battmgr` |
 | `pkgs/qcom-iris` | 2650 (hibernate) | `qcom-iris` |

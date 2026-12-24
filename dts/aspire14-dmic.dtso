@@ -1,23 +1,21 @@
 /*
- * Internal microphones (notes/mics.md). Applied after 2513.
+ * Internal microphones. Applied after 2513.
  *
- * Measured on botsnap (gen 10, 2026-12-02), VA DMIC MUX sweeps on hw:0,3:
- * - DMIC0 (rising edge, data gpio7) is a real mic: ~-57 dBFS floor and it
- *   picks up speaker speech acoustically.
- * - DMIC1 (falling edge, gpio7) is flat white noise at -5 dBFS: nothing
- *   drives that half of the line, so no mic there.
- * - DMIC2/3 (clk gpio8, data gpio9) read digital zero only because 2513
- *   didn't mux their pins. Windows captures 4 lanes with one unused, and
- *   that matches DMIC0 + DMIC2 + DMIC3 with DMIC1 empty. So the lid pair
- *   is most likely DMIC2/DMIC3.
+ * There are three mics: DMIC0 and DMIC1 (the two halves of the dmic01 PDM
+ * line, gpio6/7) and DMIC3 (the active half of the dmic23 line, gpio8/9);
+ * DMIC2 is the unused half of that line and reads the same bitstream as
+ * DMIC3. The three are exposed as a 3-channel VA capture (DEC0=DMIC0,
+ * DEC1=DMIC1, DEC2=DMIC3).
  *
- * Mic power isn't known: DMIC0 works with WCD MIC BIAS1 on and L1B unvoted.
- * Windows votes LDO1_B (= vreg_l1b_1p8, vdd-micb) for audio, and the Acer
- * Swift 14 feeds DMIC2/3 from MIC BIAS1 and DMIC0/1 from MIC BIAS3. So power
- * all VA DMICs from every candidate rail while capturing: WCD MIC BIAS1,
- * MIC BIAS3 for DMIC2/3, and the VA macro's vdd-micb (L1B, 1.8 V; its only
- * consumer). Each rail is a fixed 1.8 V mic supply that DAPM switches on only
- * while a DMIC is in use.
+ * DMIC1 only works at a 2.4 MHz DMIC clock. With the 4.8 MHz sample rate
+ * in 2513 it returns random full-scale bits; lowering qcom,dmic-sample-rate
+ * to 2400000 makes DMIC1 a clean, distinct, acoustic signal. DMIC0 and
+ * DMIC3 work at either rate.
+ *
+ * All VA DMICs are powered from every candidate rail while capturing:
+ * WCD MIC BIAS1/VA MIC BIAS1 (all DMICs), MIC BIAS3/VA MIC BIAS3 for
+ * DMIC2/3, and the VA macro's vdd-micb (L1B, 1.8 V). Each rail is switched
+ * on by DAPM only while a DMIC is in use.
  */
 
 /dts-v1/;
@@ -26,6 +24,7 @@
 &lpass_vamacro {
 	pinctrl-0 = <&dmic01_default>, <&dmic23_default>;
 	pinctrl-names = "default";
+	qcom,dmic-sample-rate = <2400000>;
 };
 
 &{/sound} {

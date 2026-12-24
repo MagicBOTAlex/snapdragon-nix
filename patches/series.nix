@@ -32,6 +32,7 @@
     "pinctrl"
     "usb-pm"
     "input"
+    "audio"
     "audio-vi"
     "hibernate"
     "experimental"
@@ -70,6 +71,16 @@
       upstream = "local";
       dropWhen = "in the kernel source";
       why = "Core clock per layer mixer: the 2-mixer eDP mode runs the MDP at 172 MHz, not 325.";
+    }
+
+    {
+      name = "asoc-audioreach-3ch-channel-map";
+      file = ./2674-ASoC-qcom-audioreach-add-3-channel-default-channel-map.patch;
+      group = "audio";
+      where = "module:qcom-audio";
+      upstream = "local";
+      dropWhen = "audioreach_set_default_channel_mapping handles 3 channels upstream";
+      why = "3-channel capture (the Acer's three internal mics) was rejected by the DSP with an empty channel map.";
     }
 
     # DSP speaker protection (SP + SP_VI with V/I feedback), patches by

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BOTAlex <zhentao2004@gmail.com>
+Date: Thu, 24 Dec 2026 22:15:00 +0100
+Subject: [PATCH] ASoC: qcom: audioreach: add 3-channel default channel mapping
+
+The Acer Aspire 14 AI has three internal microphones and captures them as
+3-channel PCM. audioreach_set_default_channel_mapping() only knew 1, 2 and
+4 channels, so a 3-channel stream left channel_map all zero and the DSP
+rejected the media format (CMD Format block failed).
+
+Map 3 channels to FL, FR, FC like q6dsp_map_channels() does.
+---
+ sound/soc/qcom/qdsp6/audioreach.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -313,6 +313,10 @@
+ 	} else if (num_channels == 2) {
+ 		ch_map[0] =  PCM_CHANNEL_FL;
+ 		ch_map[1] =  PCM_CHANNEL_FR;
++	} else if (num_channels == 3) {
++		ch_map[0] =  PCM_CHANNEL_FL;
++		ch_map[1] =  PCM_CHANNEL_FR;
++		ch_map[2] =  PCM_CHANNEL_FC;
+ 	} else if (num_channels == 4) {
+ 		ch_map[0] =  PCM_CHANNEL_FL;
+ 		ch_map[1] =  PCM_CHANNEL_FR;

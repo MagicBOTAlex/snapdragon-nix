@@ -4,7 +4,7 @@
 # the ADSP, which can't run here). A virtual source "Microphone (noise suppressed)" becomes
 # the default source:
 #
-#   raw mic (alsa_input...HiFi__Mic__source, lid DMIC2 + DMIC3, 2 ch)
+#   raw mic (alsa_input...HiFi__Mic__source, DMIC0 + DMIC1 + DMIC3, 3 ch)
 #     -> [echoCancel] PipeWire echo-cancel, WebRTC AEC + HPF, mono; echo reference = the
 #        monitor of "Speakers (protected)" (what we send to the speakers)
 #     -> sum to mono (+6 dB, roughly Windows' +8 dB DSP pre-gain)

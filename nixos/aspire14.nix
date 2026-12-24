@@ -78,9 +78,9 @@ let
   # T14s-HiFi.conf, made by sed with `grep -q` checks, so a changed upstream
   # file fails the build instead of being silently mis-edited. Differences
   # from the T14s (notes/mics.md):
-  #  - Mic: VA DEC0 <- DMIC2, DEC1 <- DMIC3 (the lid pair, FL/FR). DMIC1 has
-  #    no mic on this board (it reads -5 dBFS white noise), and DMIC0 is the
-  #    third mic (deck), which the 2-channel Romulus topology can't add.
+  #  - Mic: three internal mics (DMIC0/1 on the dmic01 PDM pair and DMIC3 on
+  #    dmic23; DMIC2 is the unused duplicate). The Acer topology has a
+  #    3-channel MultiMedia4 capture: DEC0=DMIC0, DEC1=DMIC1, DEC2=DMIC3.
   #  - Speaker: PA Volume 6 (0 dB, the kernel cap in x1e80100.c) instead of 12,
   #    and no PlaybackMixerElem. PA stays fixed at the cap and the raw sink gets a
   #    software volume that WirePlumber locks at 1.0 (speaker-protect.nix).
@@ -103,17 +103,21 @@ let
     [ "$(grep -c "PA Volume' 12" $s)" = 2 ]
     sed "s/PA Volume' 12/PA Volume' 6/" $s > $q/Acer-Aspire-AI-SpeakerSeq.conf
 
-    # Mic: lid pair DMIC2 (FL) + DMIC3 (FR) on DEC0/DEC1.
+    # Mic: 3 internal mics on DEC0/1/2: DMIC0, DMIC1, DMIC3.
     cat > $q/Acer-Aspire-AI-MicEnableSeq.conf <<'EOF'
 EnableSequence [
 	cset "name='VA DEC0 MUX' VA_DMIC"
-	cset "name='VA DMIC MUX0' DMIC2"
+	cset "name='VA DMIC MUX0' DMIC0"
 	cset "name='VA_AIF1_CAP Mixer DEC0' 1"
 	cset "name='VA_DEC0 Volume' 100"
 	cset "name='VA DEC1 MUX' VA_DMIC"
-	cset "name='VA DMIC MUX1' DMIC3"
+	cset "name='VA DMIC MUX1' DMIC1"
 	cset "name='VA_AIF1_CAP Mixer DEC1' 1"
 	cset "name='VA_DEC1 Volume' 100"
+	cset "name='VA DEC2 MUX' VA_DMIC"
+	cset "name='VA DMIC MUX2' DMIC3"
+	cset "name='VA_AIF1_CAP Mixer DEC2' 1"
+	cset "name='VA_DEC2 Volume' 100"
 ]
 EOF
     cat > $q/Acer-Aspire-AI-MicDisableSeq.conf <<'EOF'
@@ -124,6 +128,9 @@ DisableSequence [
 	cset "name='VA DMIC MUX1' ZERO"
 	cset "name='VA_DEC1 Volume' 0"
 	cset "name='VA_AIF1_CAP Mixer DEC1' 0"
+	cset "name='VA DMIC MUX2' ZERO"
+	cset "name='VA_DEC2 Volume' 0"
+	cset "name='VA_AIF1_CAP Mixer DEC2' 0"
 ]
 EOF
 
@@ -143,10 +150,13 @@ EOF
     grep -q 'Acer-Aspire-AI-SpeakerSeq.conf' $a
     grep -q 'Acer-Aspire-AI-MicEnableSeq.conf' $a
     grep -q 'PlaybackMixerElem "HP"' $a
+    # 3-channel capture for the 3-mic Acer topology.
+    sed -i '/SectionDevice\."Mic"/,/^}/ s|CapturePCM "hw:''${CardId},3"|CapturePCM "hw:''${CardId},3"\n\t\tCaptureChannels 3|' $a
+    grep -q 'CaptureChannels 3' $a
 
     cat >> $f <<'EOF'
 
-# 2x WSA Speakers | 2x Microphones (lid DMIC2/3) | 3x DP/HDMI | 1x WCD Headset
+# 2x WSA Speakers | 3x Microphones (DMIC0/1/3) | 3x DP/HDMI | 1x WCD Headset
 If.AcerAspireAI {
 	Condition {
 		Type RegexMatch
