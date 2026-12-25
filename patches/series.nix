@@ -457,7 +457,16 @@
         where = "module:qcom-audio";
         upstream = "6c067677192f (soundwire, merged 2026-10)";
         dropWhen = "the linux-src tree has commit 6c067677192f";
-        why = "swrm_runtime_suspend() gated hclk while the clock-stop interrupt thread was still clearing status and CLK_STOP_FINISHED could fire; the next clock-stop exit failed with SWR bus clash / parity errors / AUTO_ENUM_FAILED and left a WSA884x amp or the WCD938x detached until reboot (what spkr-vi-feedback saw as lost V/I and a 5 s card-profile restart).";
+        why = "swrm_runtime_suspend() gated hclk while the clock-stop interrupt thread could still touch the controller; disable the interrupt before gating the clock and re-enable it once the clock is back.";
+      }
+      {
+        name = "soundwire-qcom-wait-for-frame-gen-stop-before-gating-clock";
+        file = ./2676-soundwire-qcom-wait-for-frame-gen-stop-before-gating-clock.patch;
+        group = "audio";
+        where = "module:qcom-audio";
+        upstream = "local";
+        dropWhen = "in the kernel source";
+        why = "swrm_runtime_suspend() gated hclk (the SoundWire clock on x1e80100) right after the ClockStopNow broadcast while the controller's frame generator was still enabled (link status 0x4009/0x88001 instead of 0x110000), cutting the last frames. Slaves then reported parity errors or detached (WSA884x sdw:1, WCD938x sdw:2), and the next clock-stop exit failed with SWR bus clash / AUTO_ENUM_FAILED; spkr-vi-feedback saw lost V/I and toggled the card profile for 5 s. Wait for FRAME_GEN_ENABLED to clear before gating the clock (32/32 idle/play cycles clean vs repeated failures without it).";
       }
     ];
 

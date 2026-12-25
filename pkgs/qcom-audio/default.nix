@@ -12,8 +12,10 @@
 # SoundWire controller stability (group audio):
 #   2674  audioreach: 3-channel capture channel map
 #   2675  soundwire-qcom: disable the IRQ before gating the clock in runtime
-#         suspend (upstream 6c067677192f), fixing bus-clash/parity failures on
-#         clock-stop exit that detached codecs until reboot
+#         suspend (upstream 6c067677192f)
+#   2676  soundwire-qcom: wait for the frame generator to stop after
+#         ClockStopNow before gating the SoundWire clock; gating it early
+#         cut frames and detached the WSA884x amps or WCD938x until reboot
 # Hibernation fixes that make the sound stack reloadable (group hibernate,
 # nixos/hibernate.nix unloads audio around the image):
 #   2631  q6dsp-lpass-clocks (in snd-q6dsp-common): drvdata before registering

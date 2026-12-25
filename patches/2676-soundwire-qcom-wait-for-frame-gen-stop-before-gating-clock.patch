@@ -1,0 +1,47 @@
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -876,6 +876,26 @@
+ 	return false;
+ }
+ 
++static bool swrm_wait_for_frame_gen_disabled(struct qcom_swrm_ctrl *ctrl)
++{
++	int retry = SWRM_LINK_STATUS_RETRY_CNT;
++	int comp_sts;
++
++	do {
++		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_FRAME_GEN_ENABLED],
++			       &comp_sts);
++		if (!(comp_sts & SWRM_FRM_GEN_ENABLED))
++			return true;
++
++		usleep_range(50, 55);
++	} while (retry--);
++
++	dev_warn(ctrl->dev, "%s: frame generator still enabled (%#x)\n",
++		 __func__, comp_sts);
++
++	return false;
++}
++
+ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
+ {
+ 	u32 val;
+@@ -1839,6 +1859,17 @@
+ 			dev_err(dev, "bus clock stop failed %d", ret);
+ 			return ret;
+ 		}
++
++		/*
++		 * The ClockStopNow broadcast completes before the controller
++		 * has stopped its frame generator. Gating hclk (the SoundWire
++		 * clock on x1e80100) while the link is still active cuts the
++		 * last frames and leaves the slaves out of sync: the next
++		 * clock-stop exit then fails with bus clash / parity errors /
++		 * AUTO_ENUM_FAILED and detaches the WSA884x amps or WCD938x.
++		 * Wait for the frame generator to turn off first.
++		 */
++		swrm_wait_for_frame_gen_disabled(ctrl);
+ 	}
+ 
+ 	synchronize_irq(ctrl->irq);

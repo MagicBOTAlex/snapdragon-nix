@@ -49,7 +49,7 @@ modules, so nothing is rebuilt. Any other value builds the kernel through
 | Group | Patches | What stops working without it |
 |---|---|---|
 | `display` | 2621, 2626, 2630, 2624 | eDP runs at 6 bpc until the first modeset; no VRR (`vrr_capable` and the runtime vtotal update); the MDP core clock goes back to 325 MHz in the 2-mixer eDP mode. |
-| `audio` | 2674, 2675 | 2674: 3-channel VA capture channel map (the three internal mics). Without it 3-channel capture is rejected by the DSP. 2675: SoundWire qcom disables the controller interrupt before gating hclk on runtime suspend; without it the next clock-stop exit could fail with bus clash / parity errors / AUTO_ENUM_FAILED and leave a speaker amp or the WCD938x UNATTACHED until reboot. |
+| `audio` | 2674, 2675, 2676 | 2674: 3-channel VA capture channel map (the three internal mics). Without it 3-channel capture is rejected by the DSP. 2675: SoundWire qcom disables the controller interrupt before gating hclk on runtime suspend (upstream `6c067677192f`). 2676: wait for the SoundWire frame generator to stop before gating hclk; gating it while frames are still running leaves the WSA884x amps or WCD938x out of sync (bus clash, parity errors, AUTO_ENUM_FAILED, detached devices, spkr-vi-feedback muting and restarting the card profile). |
 | `audio-vi` | 2661-2667 | DSP speaker protection with V/I feedback (`nixos/speaker-vi.nix`); the speakers fall back to the plain limiter sink. |
 | `experimental` | 2655 | The `force_hpd` debugfs file for HDMI bring-up. Nothing in normal use. |
 | `pinctrl` | 2622 | Reading `pinmux-pins` in debugfs oopses again. |
@@ -120,6 +120,7 @@ instead.
 | `2654-irqchip-qcom-pdc-restore-the-configuration-after-hibernation` | hibernate | Restores the PDC (wake-up interrupt controller) configuration of the pins in use. |
 | `2660-input-pm8941-pwrkey-skip-release-only-glitch` | input | Ignores release-only power-key events on boards that set `qcom,no-synthetic-press`; the Fn key's glitch on KPDPWR was turned into a power-key press. |
 | `2675-soundwire-qcom-disable-the-interrupt-before-gating-the-clock` | audio | Disables the qcom SoundWire controller IRQ before `hclk` is gated in `swrm_runtime_suspend()` and re-enables it once the clock is back in `swrm_runtime_resume()` (upstream commit `6c067677192f`). Fixes the clock-stop exit race that caused `SWR bus clsh detected`, codec parity errors and `AUTO_ENUM_FAILED`, leaving a WSA884x amp or the WCD938x UNATTACHED and triggering the speaker protection watchdog's 5 s card-profile restart. |
+| `2676-soundwire-qcom-wait-for-frame-gen-stop-before-gating-clock` | audio | After the `ClockStopNow` broadcast, polls `FRAME_GEN_ENABLED` until the controller's frame generator has stopped before gating `hclk` (the SoundWire clock on x1e80100). Without this the clock was gated while link status was still `0x4009`/`0x88001` instead of the stopped state `0x110000`; the WSA884x amps or WCD938x then lost sync (`SWR bus clsh detected`, parity errors, `AUTO_ENUM_FAILED`) and the next resumption detached them until reboot, which `spkr-vi-feedback` turned into a 5 s card-profile restart. |
 
 ### Camera sensor drivers, out of tree
 
@@ -165,7 +166,7 @@ the build.
 |---|---|---|
 | `pkgs/msm` | 2621, 2624, 2626, 2630 (display), 2641 (hibernate), 2655 (experimental) | `msm` (also in the initrd) |
 | `pkgs/aux-bridge` | 2656 (usb-pm) | `aux-bridge` (also in the initrd) |
-| `pkgs/qcom-audio` | 2674, 2675 (audio), 2661-2667 (audio-vi, Kirill Mitrofanov), 2631, 2643, 2644, 2646, 2648 (hibernate) | `snd-soc-wsa884x`, `snd-soc-wcd938x`, `snd-q6apm`, `q6apm-dai`, `snd-q6dsp-common`, `soundwire-qcom` |
+| `pkgs/qcom-audio` | 2674, 2675, 2676 (audio), 2661-2667 (audio-vi, Kirill Mitrofanov), 2631, 2643, 2644, 2646, 2648 (hibernate) | `snd-soc-wsa884x`, `snd-soc-wcd938x`, `snd-q6apm`, `q6apm-dai`, `snd-q6dsp-common`, `soundwire-qcom` |
 | `pkgs/qcom-camss` | 2561, 2563 (camera) | `qcom-camss` |
 | `pkgs/qcom-battmgr` | 2570, 2571, 2572 (battery) | `qcom_battmgr` |
 | `pkgs/qcom-iris` | 2650 (hibernate) | `qcom-iris` |
