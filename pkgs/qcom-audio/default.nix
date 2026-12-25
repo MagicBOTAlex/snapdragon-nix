@@ -9,6 +9,11 @@
 #   2663        q6apm-dai: S32_LE capture
 #   2664-2667   audioreach/topology (in snd-q6apm): module config blobs,
 #               control links and the SP_VI channel map
+# SoundWire controller stability (group audio):
+#   2674  audioreach: 3-channel capture channel map
+#   2675  soundwire-qcom: disable the IRQ before gating the clock in runtime
+#         suspend (upstream 6c067677192f), fixing bus-clash/parity failures on
+#         clock-stop exit that detached codecs until reboot
 # Hibernation fixes that make the sound stack reloadable (group hibernate,
 # nixos/hibernate.nix unloads audio around the image):
 #   2631  q6dsp-lpass-clocks (in snd-q6dsp-common): drvdata before registering

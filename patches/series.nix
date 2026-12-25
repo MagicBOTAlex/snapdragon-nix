@@ -450,6 +450,15 @@
         dropWhen = "the CDSP can be started by Linux at EL2 without the firmware-only clock gate";
         why = "EL2 CDSP experiment: reset the qebspil-authenticated image from the attach path with posted QDSP6SS writes (QDSP6SS_RESET -> RST_EVB -> clock branch), so the DSP boot-completion wake happens after fastrpc is up instead of ~5 s after UEFI started it. No second auth, so the QDSP6SS block is not gated and the ClockEnable read cannot hang the NoC.";
       }
+      {
+        name = "soundwire-qcom-disable-the-interrupt-before-gating-the-clock";
+        file = ./2675-soundwire-qcom-disable-the-interrupt-before-gating-the-clock.patch;
+        group = "audio";
+        where = "module:qcom-audio";
+        upstream = "6c067677192f (soundwire, merged 2026-10)";
+        dropWhen = "the linux-src tree has commit 6c067677192f";
+        why = "swrm_runtime_suspend() gated hclk while the clock-stop interrupt thread was still clearing status and CLK_STOP_FINISHED could fire; the next clock-stop exit failed with SWR bus clash / parity errors / AUTO_ENUM_FAILED and left a WSA884x amp or the WCD938x detached until reboot (what spkr-vi-feedback saw as lost V/I and a 5 s card-profile restart).";
+      }
     ];
 
   # Patches in this directory that are not in the kernel build, for reference.
