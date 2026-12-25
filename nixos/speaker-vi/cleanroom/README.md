@@ -84,7 +84,9 @@ qcom/x1e80100/X1E80100-ACER-Aspire-14-AI-tplg.bin
 ```
 
 The existing `aspire.speakerVi` module consumes that file from the private firmware tree;
-nothing in this directory depends on any vendor file.
+nothing in this directory depends on any vendor file. Because that private firmware tree is
+outside the flake, build the NixOS host with `--impure` (otherwise pure flake evaluation
+cannot see the firmware-backup directory and silently drops the opt-in topology/service).
 
 ## Verification and known limitation
 
